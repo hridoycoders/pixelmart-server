@@ -1,0 +1,25 @@
+# Dependencies
+node_modules
+
+# Environment Variables
+.env*.local
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Production build
+dist
+build
+
+# Logs
+logs
+*.log
+
+# IDE
+.vscode/
+.idea/
+
+# Binary runtime artifacts
+.asar
+.DS_Store
