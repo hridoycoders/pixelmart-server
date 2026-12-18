@@ -9,7 +9,7 @@ Backend repository for the PixelMart digital product marketplace.
 - **Authentication**: Better Auth with `@better-auth/mongo-adapter` (default scrypt password hashing)
 - **API**: RESTful endpoints with consistent `/api/` prefix and error handling
 - **AI**: Express backend AI-powered product recommendations
-- **Payment**: Stripe or SSLCommerz integration (pending decision)
+- **Payment**: SSLCOMMERZ Hosted Payment Page integration (BDT, sandbox first; production/live later)
 
 ## Architecture Documentation
 
@@ -32,7 +32,7 @@ The root documentation folder is not a separate Git repository; `docs/` in this 
 - Product CRUD with moderation lifecycle (`pending` default → `approved`/`rejected`/`archived`), public listing requires `status: 'approved'` AND `isActive: true`
 - Multi-vendor order management with per-item `sellerId` and price snapshots (no top-level `orders.sellerId`)
 - Cart as draft orders in `orders` collection (`type: 'cart'`, `status: 'draft'`)
-- Payment initialization and server-side provider webhook verification (official Stripe signature header or SSLCommerz IPN validation), idempotent processing, provider transaction ID validation
+- SSLCOMMERZ Hosted Payment Page payments (BDT, sandbox first, production later): server-side Session API initialization, Success/Fail/Cancel callback URLs (untrusted browser redirects), IPN endpoint, Order Validation API validation of `tran_id`/amount/currency/status, idempotent processing, status handling for `VALID`/`FAILED`/`CANCELLED`/`EXPIRED`/`UNATTEMPTED`, and `risk_level = 1` delivery hold until admin verification release
 - Payment formula: `subtotal = Σ(price × qty)`, `platformCommission = Math.floor(subtotal × 0.10)`, `sellerNetEarning = subtotal − platformCommission`, `total = subtotal`, `paymentAmount = total`; buyer pays subtotal only
 - Largest-remainder commission allocation per item with deterministic tie-breaker, reconciling with order-level commission
 - Admin-only refunds updating order/payment to `refunded`
@@ -47,4 +47,4 @@ Application code is not yet implemented. Phase 1 setup will initialize the Node.
 - This repository contains only server-side setup/docs; no application source code has been written yet.
 - Frontend implementation belongs in [pixelmart-client](https://github.com/hridoycoders/pixelmart-client).
 - No `.env` or secret files are tracked; see `docs/PROJECT_ARCHITECTURE.md` for environment variable planning.
-- Payment gateway, AI provider, storage provider, and checkout flow choices remain pending decisions documented in `docs/FINAL_REPORT.md`.
+- Payment gateway is finalized as SSLCOMMERZ (BDT, Hosted Payment Page, sandbox first); remaining pending decisions (AI provider, storage provider, checkout flow, Better Auth session storage, and later production SSLCOMMERZ live credentials) are documented in `docs/FINAL_REPORT.md`.

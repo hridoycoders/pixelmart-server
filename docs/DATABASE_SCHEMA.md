@@ -123,10 +123,11 @@ export const auth = betterAuth({
 Unless the original assignment explicitly requires a buyer surcharge, use consistently across all sections:
 
 - **subtotal** = sum of `(item.price × item.quantity)` for all order items
-- **platformCommission** = `Math.floor(subtotal × 0.10)` (10% of subtotal, rounded down to cents)
+- **platformCommission** = `Math.floor(subtotal × 0.10)` (10% of subtotal, rounded down to the minor unit — poisha for BDT)
 - **total** = subtotal (buyer payable amount = subtotal — no additional fee)
-- **paymentAmount** = total (= subtotal, charged to payment gateway)
+- **paymentAmount** = total (= subtotal, charged to payment gateway; sent to SSLCOMMERZ as decimal BDT, e.g., 5000 poisha → `"50.00"`)
 - **sellerNetEarning** = subtotal − platformCommission (seller receives 90%)
+- **currency**: fixed BDT; all internal amounts are integer poisha (1 BDT = 100 poisha)
 
 ### Sections That Must Use This Formula
 
@@ -391,10 +392,17 @@ review.isVerifiedPurchase = order ? true : false;
 
 ### Index Strategies
 
-#### 1. Unique Index for Provider Transaction IDs
+#### 1. Unique Index for SSLCOMMERZ Transaction Correlators
 
 ```javascript
-// Handles missing providerPaymentId: documents without providerPaymentId are exempt
+// Server-generated tran_id sent to SSLCOMMERZ Session API — unique per payment attempt
+db.payments.createIndex(
+  { tranId: 1 },
+  { unique: true }
+)
+
+// Validated SSLCOMMERZ val_id stored only after Order Validation API confirms the payment.
+// Handles missing providerPaymentId: documents without it are exempt from the uniqueness constraint.
 db.payments.createIndex(
   { providerPaymentId: 1 },
   {
@@ -405,8 +413,9 @@ db.payments.createIndex(
   }
 )
 ```
-- **Handles missing providerPaymentId**: Documents where `providerPaymentId` does not exist are exempt from the uniqueness constraint
-- **Prevents duplicate external transaction IDs**: Only one payment per provider transaction ID
+- **`tranId`**: server-generated unique transaction ID sent to SSLCOMMERZ as `tran_id`; maps callbacks/IPN to the correct payment attempt/order
+- **`providerPaymentId`**: validates to SSLCOMMERZ `val_id` only after Order Validation API success; partial unique index prevents duplicate verified provider transaction IDs
+- **Missing providerPaymentId**: pending/failed/cancelled/expired/unattempted attempts have no validated `providerPaymentId` and are exempt from that unique index
 
 #### 2. Order-Status Index
 
@@ -425,21 +434,24 @@ db.payments.createIndex({ orderId: 1 })
 ```
 - **Supports finding all payment attempts for a given order**
 
-### Payment Verification Workflow
+### SSLCOMMERZ Payment Verification Workflow
 
-1. Payment attempt created with `status: "pending"`
-2. Webhook/verification changes status to `"verified"`
-3. Verified payment attempt changes order to `status: "paid"`, `paymentVerified: true`
-4. Failed/cancelled attempts: status changes to `"failed"` or `"cancelled"` — order remains in current state
+1. Payment attempt created at `POST /api/payments/initialize` with `provider: 'sslcommerz'`, unique `tranId`, `status: 'pending'`, `amount: order.paymentAmount` (poisha), `currency: 'BDT'`
+2. SSLCOMMERZ callbacks (success/fail/cancel) never update status from callback parameters alone
+3. Provider IPN arrives at `POST /api/payments/ipn`; for `VALID`, server calls SSLCOMMERZ Order Validation API and requires `status` `VALID` or `VALIDATED` plus exact `tran_id`, amount, currency `BDT`, and `val_id` matches
+4. Verified payment attempt changes to `status: 'verified'`, `providerPaymentId = val_id`, changes order to `status: 'paid'`, `paymentVerified: true`, sets `commissionAmount = order.platformCommission` once
+5. If validated `risk_level = 1`: `riskLevel: 1`, `riskTitle`, `deliveryHold: true` on payment and order; downloads remain blocked until admin releases hold after additional verification
+6. Non-success statuses map idempotently: `FAILED → failed`, `CANCELLED → cancelled`, `EXPIRED → expired`, `UNATTEMPTED → unattempted`; order remains `pending` (no download access, retry allowed) and paid orders are never downgraded
+7. Unknown/mismatched transactions, `INVALID_TRANSACTION`, amount/currency mismatches, and duplicate/late events never create additional earnings or commission
 
 ### Currency and Minor-Unit Amounts
 
-- **currency**: stored per payment record (e.g., 'usd', 'eur')
-- **amount**: integer minor units (cents)
-- **commissionAmount**: integer minor units = `Math.floor(subtotal × 0.10)`
-- **No assumption of USD for every transaction** — currency defined per order/payment
+- **currency**: fixed platform currency `'BDT'` stored per payment record (`order.currency` may mirror `'BDT'` if stored; no USD assumption)
+- **amount**: integer poisha (minor units; 1 BDT = 100 poisha)
+- **commissionAmount**: integer poisha = `Math.floor(subtotal × 0.10)`
+- **SSLCOMMERZ boundary**: convert integer poisha to decimal BDT string with exact integer math (e.g., 5000 → `total_amount=50.00`); parse Order Validation API `amount` decimal string back to integer poisha for exact comparison (no floating-point comparisons)
 
-**Cart vs Checkout**: Cart documents store `platformCommission: 0` and `total: subtotal`; commission is calculated on order creation via the largest-remainder allocation. Failed/cancelled payment attempts update `payments.status` only (`failed`/`cancelled`); order remains in its current state, and refunds update order/payment to `refunded` (admin-only).
+**Cart vs Checkout**: Cart documents store `platformCommission: 0` and `total: subtotal`; commission is calculated on order creation via the largest-remainder allocation. Failed/cancelled/expired/unattempted payment attempts update `payments.status` only; order remains in its current state (pending), and refunds update order/payment to `refunded` (admin-only).
 
 ---
 
@@ -498,8 +510,8 @@ products: [
     fileSize: number, // Size in bytes
     fileType: enum ['pdf', 'mp3', 'mp4', 'zip', 'docx', 'other'],
     // Pricing
-    price: number (cents), // Base price
-    discountPrice: number (cents) | null, // null = no discount
+    price: number (poisha), // Base price in BDT minor units (integer)
+    discountPrice: number (poisha) | null, // null = no discount
     // Seller and category references
     sellerId: string, // Better Auth user ID (string) — seller who listed
     categoryId: ObjectId, // Reference to Categories.collection _id
@@ -538,19 +550,22 @@ orders: [
         productId: ObjectId,
         productTitle: string, // Snapshot at checkout
         sellerId: string, // Each item's seller — Better Auth user ID (string)
-        price: number (cents), // Price snapshot at checkout
+        price: number (poisha), // Price snapshot at checkout (integer minor units)
         quantity: number,
-        commission: number (cents), // Per-item commission
-        sellerEarning: number (cents) // Per-item seller net earnings
+        commission: number (poisha), // Per-item commission
+        sellerEarning: number (poisha) // Per-item seller net earnings
       }
     ],
-    // Order-level totals
-    subtotal: number (cents), // Σ(item.price × item.quantity)
-    platformCommission: number (cents), // Math.floor(subtotal × 0.10)
-    total: number (cents), // subtotal (buyer payable; no additional commission)
-    paymentAmount: number (cents), // charged to payment gateway = subtotal
+    // Order-level totals (BDT minor units = poisha)
+    subtotal: number (poisha), // Σ(item.price × item.quantity)
+    platformCommission: number (poisha), // Math.floor(subtotal × 0.10)
+    total: number (poisha), // subtotal (buyer payable; no additional commission)
+    paymentAmount: number (poisha), // charged to payment gateway = subtotal
     // Payment verification
     paymentVerified: boolean, // default: false
+    deliveryHold: boolean, // default: false; true for SSLCOMMERZ risk_level=1 until admin additional verification releases it
+    deliveryHoldReleasedBy: string, // Admin Better Auth user ID after manual risk verification (optional)
+    deliveryHoldReleasedAt: Date, // When delivery hold was released (optional)
     // Order status and type
     status: enum ['draft', 'pending', 'paid', 'failed', 'refunded'], // default: 'draft'
     type: enum ['cart', 'normal'], // 'cart' = active cart, 'normal' = completed order
@@ -575,14 +590,18 @@ payments: [
   {
     _id: ObjectId,
     orderId: ObjectId, // Reference to Orders.collection _id
-    provider: enum ['stripe', 'sslcommerz'],
-    providerPaymentId: string, // External provider's transaction ID
-    // Handle missing providerPaymentId:
-    // Documents without providerPaymentId are exempt from uniqueness constraint
-    amount: number (cents), // Payment amount = order subtotal
-    currency: string, // Defined per order/payment (e.g., 'usd', 'eur')
-    status: enum ['pending', 'verified', 'failed', 'cancelled', 'refunded'],
-    commissionAmount: number (cents), // Math.floor(order.subtotal × 0.10)
+    provider: enum ['sslcommerz'], // Fixed provider (Stripe removed from scope)
+    tranId: string, // Unique server-generated SSLCOMMERZ tran_id sent in Session API
+    providerPaymentId: string, // Validated SSLCOMMERZ val_id from Order Validation API; absent until verified
+    bankTranId: string, // Validated SSLCOMMERZ bank_tran_id for audit (optional if absent in response)
+    providerStatus: enum ['VALID', 'FAILED', 'CANCELLED', 'EXPIRED', 'UNATTEMPTED'], // Last normalized provider transaction status (verified flow records VALID)
+    amount: number (poisha), // Payment amount = order.subtotal / order.paymentAmount
+    currency: string, // Fixed 'BDT'
+    status: enum ['pending', 'verified', 'failed', 'cancelled', 'expired', 'unattempted', 'refunded'], // default: 'pending'
+    commissionAmount: number (poisha), // Math.floor(order.subtotal × 0.10), recorded once when verified
+    riskLevel: number, // 0 = safe, 1 = risky (from validated Order Validation API response)
+    riskTitle: string, // Validated risk_title (e.g., 'Safe' or risky title)
+    deliveryHold: boolean, // default: false; true when validated riskLevel === 1 until admin verification
     attemptedAt: Date,
     createdAt: Date,
     updatedAt: Date
@@ -665,33 +684,34 @@ categories: [
 - [x] Review verification query valid MongoDB syntax: matches `buyerId`, `paymentVerified: true`, `status: "paid"`, uses `items.$elemMatch: {productId}` — order-level fields NOT inside `$elemMatch`
 - [x] ModerationStatus: enum `['pending', 'approved', 'rejected']`, default `"pending"`; boolean moderation field removed
 - [x] Review verified purchase status derived from order records, not trusted from client
-- [x] Payment indexes handle missing providerPaymentId: partial unique index with `$exists: true` filter
+- [x] Payment indexes handle missing providerPaymentId: partial unique index with `$exists: true` filter; unique `tranId` index for SSLCOMMERZ correlation
 - [x] OrderId/status index correctly defined
-- [x] Verified payment attempt changes order to `status: "paid"`, `paymentVerified: true`
-- [x] Currency defined per order/payment, not assumed USD
+- [x] Verified SSLCOMMERZ payment attempt changes order to `status: "paid"`, `paymentVerified: true`; validated `risk_level=1` sets `deliveryHold: true` until admin release
+- [x] Currency fixed to BDT; amounts stored as integer poisha, no USD assumption; decimal BDT conversion at SSLCOMMERZ boundary is exact
+- [x] Payment status supports `pending`, `verified`, `failed`, `cancelled`, `expired`, `unattempted`, `refunded`
 - [x] No unsupported Better Auth configuration present
 - [x] No contradictory field types, enums or lifecycle descriptions remain
 
 ### Unresolved Provider Choices (Explicitly Marked as Pending)
 
 1. **Better Auth session storage**: Configuration choice (not using unsupported `storeSessionInDatabase`)
-2. **Payment gateway**: Stripe vs SSLCommerz — decision pending
-3. **AI provider**: OpenAI, Anthropic, or other — configured via environment variables
-4. **Storage provider**: Vercel Blob, AWS S3, or self-hosted — affects `fileId` format
-5. **Checkout flow**: One-page vs multi-step — UI/UX decision
+2. **AI provider**: OpenAI, Anthropic, or other — configured via environment variables
+3. **Storage provider**: Vercel Blob, AWS S3, or self-hosted — affects `fileId` format
+4. **Checkout flow**: One-page vs multi-step — UI/UX decision
+5. **SSLCOMMERZ live production enablement**: Sandbox store credentials are used during development; production/live credentials and live endpoint switch occur later via server environment variables (provider is finalized as SSLCOMMERZ)
 
 ### Confirmation Statements
 
-- ✅ This document was updated as part of the six-document consistency audit (see the audit commit)
+- ✅ This document was updated as part of the SSLCOMMERZ payment decision update (see the repository history)
 - ✅ No application code was written at any point
 - ✅ All six application collection schemas complete with full fields, defaults, enums, references and indexes
 - ✅ All user references use string IDs (Better Auth user ID consistent throughout)
-- ✅ One payment formula everywhere: `total = subtotal`, `paymentAmount = subtotal`, `platformCommission = Math.floor(subtotal × 0.10)`, `sellerNetEarning = subtotal - platformCommission`
+- ✅ One payment formula everywhere: `total = subtotal`, `paymentAmount = subtotal`, `platformCommission = Math.floor(subtotal × 0.10)`, `sellerNetEarning = subtotal - platformCommission`; currency fixed BDT stored as integer poisha
 - ✅ Commission allocation uses largest-remainder method with deterministic tie-breaker; verified with rounding example
 - ✅ Cart unique index is actually unique (partial filter ensures one active cart per buyer)
 - ✅ Review verification query is valid MongoDB syntax (`paymentVerified` and `status` at order level; `items.$elemMatch` for `productId`)
 - ✅ Review moderation uses `moderationStatus` only; no boolean moderation field
-- ✅ Payment indexes handle missing transaction IDs (partial unique with `$exists` filter)
+- ✅ Payment schema/indexes cover SSLCOMMERZ `tranId`, validated `providerPaymentId`/`val_id`, provider statuses, risk hold, and statuses `expired`/`unattempted`
 - ✅ Better Auth configuration verified against official documentation (scrypt default; top-level `modelName`; no `storeSessionInDatabase`)
 - ✅ No contradictory field types, enums, numbering or lifecycle descriptions remain
 

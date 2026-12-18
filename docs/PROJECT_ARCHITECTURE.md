@@ -30,7 +30,10 @@ PixelMart is a full-stack digital product marketplace built with a **separation 
 | **JWT in HttpOnly cookie** (not localStorage) | Survives page reloads (re-verified on each request), prevents XSS theft |
 | **Never trust client-provided roles or user IDs** | Security fundamental - all roles/IDs verified from MongoDB database |
 | **Digital product files use private storage** | Prevents unauthorized file access, protects intellectual property |
-| **Payments verified by backend only** | Critical: client cannot fake payment status, webhook/API verified |
+| **Payments verified by backend only** | Critical: client cannot fake payment status; SSLCOMMERZ callbacks/IPN are validated server-side with the official Order Validation API |
+| **Payment gateway: SSLCOMMERZ (BDT, Hosted Payment Page)** | Sandbox first, production later. Server calls the SSLCOMMERZ Session API, redirects buyer to `GatewayPageURL`, and confirms only via validated IPN/callback reconciliation. No Stripe dependency |
+| **Risk-level hold blocks digital delivery** | If validated `risk_level = 1`, payment/order are recorded but `deliveryHold` blocks downloads until an admin completes additional verification and releases the hold |
+| **Never trust callback parameters** | Success/Fail/Cancel callback URLs are browser redirects only; canonical payment state comes from the IPN endpoint plus server-side Order Validation API checks |
 | **Dashboard statistics use MongoDB aggregation** | Efficient server-side computation across all 6 application collections |
 | **Search, filtering, sorting and pagination work together** | Synergistic indexing, compound queries, unified response meta |
 | **Authentication must survive page reloads** | JWT stored in HttpOnly cookie, re-verified on each request from DB |
@@ -250,7 +253,7 @@ Three defined roles with specific permissions:
 
 ### Buyer Dashboard
 - Aggregation filtered by buyer's own activity (filtered by `buyerId`)
-- Metrics: order history, total spent (cents), review count, wishlist items
+- Metrics: order history, total spent (poisha), review count, wishlist items
 - Personal spending analytics
 
 All dashboard stats use MongoDB aggregation (not client-side looping) for performance and consistency.
@@ -293,7 +296,10 @@ All dashboard stats use MongoDB aggregation (not client-side looping) for perfor
 | `/api/orders` (list own) | ✗ | ✓ (own) | ✓ (orders containing own items) | ✓ |
 | `/api/orders/:id` | ✗ | ✓ (own order) | ✓ (own items only) | ✓ |
 | `/api/payments/initialize` | ✗ | ✓ (own order) | ✗ | ✗ |
-| `/api/payments/verify` | ✓ (provider webhook, signature-verified) | ✗ | ✗ | ✗ |
+| `/api/payments/callback/success` | ✓ (browser redirect; untrusted; validates via Order Validation API) | ✗ | ✗ | ✗ |
+| `/api/payments/callback/fail` | ✓ (browser redirect; untrusted; never confirms payment) | ✗ | ✗ | ✗ |
+| `/api/payments/callback/cancel` | ✓ (browser redirect; untrusted; never confirms payment) | ✗ | ✗ | ✗ |
+| `/api/payments/ipn` | ✓ (provider-to-server IPN; validated via Order Validation API; idempotent) | ✗ | ✗ | ✗ |
 | `/api/reviews` (create) | ✗ | ✓ (verified purchase only) | ✗ | ✗ |
 | `/api/reviews/:reviewId` (delete/update) | ✗ | Author only | ✗ | Admin |
 | `/api/products/:id/reviews` | ✓ (approved reviews only) | ✓ | ✓ | ✓ |
@@ -314,9 +320,10 @@ All dashboard stats use MongoDB aggregation (not client-side looping) for perfor
 | `/api/admin/users/:id/unblock` | ✗ | ✗ | ✗ | ✓ |
 | `/api/admin/orders` | ✗ | ✗ | ✗ | ✓ |
 | `/api/admin/orders/:id/refund` | ✗ | ✗ | ✗ | ✓ |
+| `/api/admin/orders/:id/release-hold` | ✗ | ✗ | ✗ | ✓ |
 | `/api/admin/payments` | ✗ | ✗ | ✗ | ✓ |
-| `/api/downloads/history` | ✗ | ✓ (own verified purchases) | ✗ | ✗ |
-| `/api/downloads/:productId` | ✗ | ✓ (verified purchase only) | ✗ | ✗ |
+| `/api/downloads/history` | ✗ | ✓ (own verified purchases, not on delivery hold) | ✗ | ✗ |
+| `/api/downloads/:productId` | ✗ | ✓ (verified purchase only, not on delivery hold) | ✗ | ✗ |
 
 ---
 
@@ -416,9 +423,9 @@ Every mutating endpoint must enforce ownership at the server level:
 3. Endpoint verifies:
    - User is authenticated (JWT cookie) and has role `buyer`
    - User is not blocked (`users.isBlocked: false`)
-   - User had a verified purchase: order exists in `orders` collection where `buyerId` matches authenticated user, `paymentVerified: true`, order `status: 'paid'`, and `items.$elemMatch: { productId }`
+   - User had a verified purchase: order exists in `orders` collection where `buyerId` matches authenticated user, `paymentVerified: true`, order `status: 'paid'`, `deliveryHold` is not `true`, and `items.$elemMatch: { productId }`
    - Product has `status: 'approved'` (moderation check)
-4. If all checks pass, signed download URL returned
+4. If all checks pass, signed download URL returned (downloads are blocked while `deliveryHold: true`, e.g., SSLCOMMERZ `risk_level = 1` pending additional verification)
 5. URL time-limited (e.g., 24 hours) and authenticated (contains signed JWT or signed token)
 6. Actual file stored in private storage with `fileId` reference (not exposed to client)
 
@@ -433,37 +440,41 @@ Every mutating endpoint must enforce ownership at the server level:
 ## Payment Calculation (Consistent Formula)
 
 ### One Consistent Formula Across All Documents
-- **subtotal**: Sum of item price snapshots × quantities (from order items, in cents)
-- **platformCommission**: `Math.floor(subtotal × 0.10)` (10% of subtotal, integer minor currency units)
+- **Currency**: BDT (Bangladeshi Taka). Internal amounts are integer minor units (**poisha**, 1 BDT = 100 poisha). SSLCOMMERZ API decimal BDT values (e.g., `"50.00"`) are converted from integer poisha only at the integration boundary without floating-point arithmetic; BDT is fixed for the platform.
+- **subtotal**: Sum of item price snapshots × quantities (from order items, in poisha)
+- **platformCommission**: `Math.floor(subtotal × 0.10)` (10% of subtotal, integer minor currency units/poisha)
 - **sellerNetEarning**: `subtotal - platformCommission` (seller receives 90%)
 - **total (buyer payable amount)**: `subtotal` (buyer pays subtotal only — no surcharge)
 - **payment amount**: `total` = `subtotal` (amount charged to the gateway)
 - **commissionAmount (in payments record)**: `Math.floor(subtotal × 0.10)` where payment amount matches order subtotal
 
 ### Example Calculation
-- 3 items in cart: $10.00, $25.00, $15.00
-- subtotal = 1000 + 2500 + 1500 = 5000 cents ($50.00)
-- platformCommission = Math.floor(5000 × 0.10) = 500 cents ($5.00)
-- sellerNetEarning = 5000 - 500 = 4500 cents ($45.00)
-- total = 5000 cents ($50.00)
-- payment amount = 5000 cents (paid to platform; 4500 → seller, 500 → platform commission)
-- payments.commissionAmount = 500
+- 3 items in cart: BDT 10.00, BDT 25.00, BDT 15.00
+- subtotal = 1000 + 2500 + 1500 = 5000 poisha (BDT 50.00)
+- platformCommission = Math.floor(5000 × 0.10) = 500 poisha (BDT 5.00)
+- sellerNetEarning = 5000 - 500 = 4500 poisha (BDT 45.00)
+- total = 5000 poisha (BDT 50.00)
+- payment amount = 5000 poisha (BDT 50.00, sent to SSLCOMMERZ as `total_amount=50.00` with `currency=BDT`; 4500 poisha → seller, 500 poisha → platform commission)
+- payments.commissionAmount = 500 poisha
 
-### Payment Flow
-1. Cart (draft order) → Order creation with `status: 'pending'`, `paymentVerified: false`, `paymentAmount: subtotal`
-2. Payment initialization (Stripe/SSLCommerz) for `payment amount` (= subtotal)
-3. Webhook verification → order `status: 'paid'`, `paymentVerified: true`, `payments.commissionAmount` set
-4. Seller receives earnings (`sellerNetEarning`) via payout process (separate from order payment)
-5. Failed payments: `payments.status: 'failed'`, order remains in its current state (no download access, buyer notified)
-6. Cancelled payments: `payments.status: 'cancelled'`, order/cart state preserved (no download access)
+### SSLCOMMERZ Hosted Payment Flow (Sandbox First, Production Later)
+1. Buyer creates an order from the active cart: `status: 'pending'`, `paymentVerified: false`, `paymentAmount = subtotal`, `deliveryHold: false`.
+2. `POST /api/payments/initialize` (buyer owns order; order is `pending`): server generates a unique `tran_id`, creates a `payments` record (`provider: 'sslcommerz'`, `status: 'pending'`, `amount = order.paymentAmount`, `currency: 'BDT'`), and calls SSLCOMMERZ **Session API** (`POST https://sandbox.sslcommerz.com/gwprocess/v4/api.php` during development; live `https://securepay.sslcommerz.com/gwprocess/v4/api.php` later) server-side with `store_id`/`store_passwd` from environment variables and the required order, product, customer, callback, and IPN fields.
+3. Session API returns `status: 'SUCCESS'`, `sessionkey`, and `GatewayPageURL`. Server returns only the redirect URL/payment reference to the client; browser redirects to SSLCOMMERZ **Hosted Payment Page** (`GatewayPageURL`). No Stripe/Easy Checkout SDK is used.
+4. `success_url`, `fail_url`, and `cancel_url` point to server callback endpoints (`${SERVER_PUBLIC_URL}/api/payments/callback/success|fail|cancel`); `ipn_url` points to `${SERVER_PUBLIC_URL}/api/payments/ipn`. These are browser redirects and are **never** trusted as payment confirmation.
+5. SSLCOMMERZ sends an IPN (`POST /api/payments/ipn`) with `status` values `VALID`, `FAILED`, `CANCELLED`, `EXPIRED`, or `UNATTEMPTED`. For `VALID`, server-side **Order Validation API** lookup (`/validator/api/validationserverAPI.php` with `val_id`, `store_id`, `store_passwd`, `format=json`) must return `VALID` or `VALIDATED` and must match `tran_id`, exact amount in BDT, `currency`/`currency_type = BDT`, and `val_id` before payment is marked verified.
+6. Verified payment: `payments.status: 'verified'`, `payments.providerPaymentId = validated val_id`, `orders.status: 'paid'`, `paymentVerified: true`, `payments.commissionAmount = order.platformCommission` (recorded once). Per-item commission/sellerEarning allocations were computed at order creation and reconcile with `order.platformCommission`.
+7. If validated `risk_level = 1`: set `deliveryHold: true` on order/payment and block digital downloads until an admin performs additional verification and calls `POST /api/admin/orders/:id/release-hold`. `risk_level = 0` is safe; missing/unrecognized risk level is treated conservatively as a hold until verified.
+8. Non-success statuses: `FAILED` → `payments.status: 'failed'`; `CANCELLED` → `'cancelled'`; `EXPIRED` → `'expired'`; `UNATTEMPTED` → `'unattempted'`. Order remains `pending` (no delivery, no downgrade of paid orders) and buyer can retry with a new payment attempt/`tran_id`.
+9. Seller receives earnings (`sellerNetEarning`) via payout process (separate from order payment).
 
-### Webhook Verification and Idempotency (Server-Side Only)
-- Provider webhook endpoint: `POST /api/payments/verify` (provider-specific raw payload; signature verified with the provider's official mechanism: Stripe `Stripe-Signature` header verification using the webhook signing secret, or SSLCommerz IPN validation via the provider's official validation API)
-- Client requests cannot mark payments as verified; no generic request-body `signature` field is trusted
-- Provider transaction/event IDs are validated against the initialized payment/order (provider, amount, currency)
-- Processing is idempotent: duplicate webhooks cannot create duplicate payments, seller earnings, or commission
-- Order/payment status transitions follow the schema (`payments.status: 'verified'`, `orders.status: 'paid'`, `paymentVerified: true`)
-- Commission recorded exactly once: `payments.commissionAmount = order.platformCommission` with the same largest-remainder allocation stored on order items
+### SSLCOMMERZ IPN, Callback and Idempotency Rules (Server-Side Only)
+- Provider-to-server endpoint: `POST /api/payments/ipn` (form-urlencoded SSLCOMMERZ fields: `status`, `tran_id`, `val_id`, `amount`, `currency`, `currency_type`, `risk_level`/`risk_title` from validated response, `bank_tran_id`, etc.).
+- Browser callbacks `POST /api/payments/callback/success`, `/fail`, `/cancel` are untrusted redirects. They never mark a payment as verified/failed/cancelled from callback parameters alone. Success callback may trigger the same Order Validation API routine using `val_id`/`tran_id` and then redirects the browser to the corresponding client page; fail/cancel callbacks only redirect to client pages. Client reads canonical status via `GET /api/payments/:orderId`.
+- Order Validation API is authoritative for successful payments: reject `INVALID_TRANSACTION`, missing `val_id`, unknown `tran_id`, amount mismatch, or non-BDT currency with no state change. Never use the raw callback/IPN `status` as sole proof of payment.
+- IPN non-success statuses only update a `pending` payment attempt to its terminal non-paid status (`failed`/`cancelled`/`expired`/`unattempted`) after confirming the attempt's `tran_id` and amount/currency; they never grant download access and never downgrade a `paid`/`verified`/`refunded` order.
+- Idempotency: unique `payments.tranId` and partial unique `payments.providerPaymentId` (`val_id`), atomic guarded transitions; duplicate IPNs/callbacks return success without re-crediting earnings/commission or changing finalized records.
+- `payments.provider = 'sslcommerz'` only. All store credentials remain server-only environment variables; no credentials are committed or returned to the client.
 
 ### Refund Flow
 1. Admin processes refund via `POST /api/admin/orders/:id/refund`
@@ -486,15 +497,16 @@ No `.env` files or secrets are committed. Future implementation will use environ
 | `MONGODB_URI` | Server | MongoDB connection string |
 | `BETTER_AUTH_SECRET` | Server | Better Auth signing secret |
 | `BETTER_AUTH_URL` | Server | Better Auth base URL |
-| `CLIENT_ORIGIN` | Server | Allowed CORS origin (client URL) |
-| `PAYMENT_PROVIDER` | Server | Pending decision: `stripe` or `sslcommerz` |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Server | Used only if Stripe is selected (pending) |
-| `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD` | Server | Used only if SSLCommerz is selected (pending) |
+| `CLIENT_ORIGIN` | Server | Allowed CORS origin/client URL; also target for callback redirects to client result pages |
+| `SERVER_PUBLIC_URL` | Server | Public server base URL used to build absolute SSLCOMMERZ callback URLs (`/api/payments/callback/success|fail|cancel`) and IPN URL (`/api/payments/ipn`); must be public HTTPS in production |
+| `SSLCOMMERZ_ENV` | Server | `sandbox` in development (default) or `live` later in production; selects official sandbox vs live Session/Order Validation API endpoints |
+| `SSLCOMMERZ_STORE_ID` | Server | SSLCOMMERZ Store ID (sandbox store ID during development; live store ID later). Server-only, never committed |
+| `SSLCOMMERZ_STORE_PASSWORD` | Server | SSLCOMMERZ Store Password matching the selected environment (sandbox during development; live later). Server-only, never committed |
 | `AI_PROVIDER`, provider API key (e.g. `OPENAI_API_KEY`) | Server | AI provider configuration (pending provider choice) |
 | Storage provider credentials (e.g. BLOB/S3) | Server | Private file storage (pending provider choice) |
 | `NEXT_PUBLIC_API_URL` | Client | Public backend API base URL (no secrets) |
 
-Client-side code must never receive server secrets. Payment, AI, storage, and database credentials remain server-only.
+Client-side code must never receive server secrets. SSLCOMMERZ store credentials, AI, storage, and database credentials remain server-only. Sandbox Store ID/password are used via server environment variables during development; production/live credentials are configured later via server environment variables (never in source or client bundles). No `.env` files or real credentials are committed.
 
 ---
 
@@ -509,11 +521,12 @@ Client-side code must never receive server secrets. Payment, AI, storage, and da
 | 5 | Cart lifecycle | Draft orders within `orders` collection with `type: 'cart'` and `status: 'draft'`; one active cart per buyer. No 7th collection. |
 | 6 | Password storage | Follow Better Auth MongoDB adapter design. No duplicate `users.password` field. |
 | 7 | Private storage | `fileId` references storage system identifier. Never expose raw paths/URLs. Signed short-lived download URLs for access. |
-| 8 | Payment calculation | One consistent formula: `subtotal`, `Math.floor(subtotal × 0.10)` commission, seller 90%, buyer `total = subtotal`, `paymentAmount = subtotal`. Commission is deducted from seller share, never added to the buyer total. |
+| 8 | Payment calculation | One consistent formula: `subtotal`, `Math.floor(subtotal × 0.10)` commission, seller 90%, buyer `total = subtotal`, `paymentAmount = subtotal`. Commission is deducted from seller share, never added to the buyer total. Currency is BDT, stored internally as integer poisha. |
 | 9 | `isVerifiedPurchase` | Must default to false, not true. Verified via order lookup. |
 | 10 | Product edits re-approval | Important product edits (price, fileType) may require `status → 'pending'` then admin re-approval. |
 | 11 | Product status distinction | `status` = moderation approval (pending/approved/rejected/archived). `isActive` = visibility flag. Both must be true for public listing. |
 | 12 | Seller cannot refund | Refunds Admin-only exclusively; sellers never process refunds. |
+| 13 | Payment gateway & security | SSLCOMMERZ Hosted Payment Page selected (BDT, sandbox first, production later): Session API server-side, Success/Fail/Cancel callback URLs, IPN endpoint, Order Validation API validation of transaction ID/amount/currency/status, idempotent processing, never trust callback params, handle VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED, risk_level=1 holds digital delivery until admin verification release. |
 
 ---
 
@@ -527,7 +540,8 @@ Client-side code must never receive server secrets. Payment, AI, storage, and da
 | **Seller application state** | `sellerApplication: pending|approved|rejected`, null default | `sellerApplication: null` by default, then pending/approved/rejected | Seller apply/review endpoints, role update on approval | Phase 3: seller onboarding, null default important | `[ ]` Pending - null default verified |
 | **Cart lifecycle** | Draft orders within orders collection | `type: 'cart'` + `status: 'draft'`, one active cart per buyer | Cart endpoints, checkout conversion, payment flow | Phase 4: cart management, draft→normal conversion | `[ ]` Pending - lifecycle designed |
 | **Product file storage** | Private storage, signed URLs | `fileId` reference, never expose paths/URLs | Download endpoint, signed URL generation | Phase 5: private storage, fileId design, downloads | `[ ]` Pending - fileId design verified |
-| **Payment calculation** | Consistent formula across all docs | One consistent formula: subtotal, 10% commission, seller 90% | Payment endpoints, commission tracking, currency = cents | Phase 4: payment integration, payment formula | `[ ]` Pending - formula verified |
+| **Payment calculation** | Consistent formula across all docs | One consistent formula: subtotal, 10% commission, seller 90%; currency BDT/poisha | Payment endpoints, commission tracking, SSLCOMMERZ BDT amount conversion | Phase 4: SSLCOMMERZ payment integration, validation, risk holds, payment formula | `[ ]` Pending - formula verified |
+| **SSLCOMMERZ payments** | Hosted Payment Page, callbacks, IPN, Order Validation API, risk hold, idempotency | `tranId`, validated `providerPaymentId` (val_id), risk/hold fields, statuses including expired/unattempted | Initialize/callbacks/IPN/admin release-hold endpoints | Phase 4: Session API, callbacks, IPN, status handling, sandbox tests | `[ ]` Pending - provider selected |
 | **isVerifiedPurchase** | Must NOT default to true | Default: false, verified via order lookup | Review creation endpoint, verified purchase check | Phase 5: reviews, verification from orders | `[ ]` Pending - default false verified |
 | **Product edits re-approval** | Important edits may require re-approval | Edits may require status → pending re-approval | Product update endpoint moderation considerations | Phase 3: product moderation, re-approval on edit | `[ ]` Pending - logic documented |
 
@@ -537,7 +551,8 @@ Better Auth configuration clarified (6 application collections + mapped user via
 Product status design finalized (pending → approved/rejected/archived, not isApproved).
 Multi-vendor orders: items[] sellerId, no single orders.sellerId.
 Cart: draft orders within orders collection, no 7th collection.
-Payment: one consistent formula with integer minor currency units.
+Payment: SSLCOMMERZ Hosted Payment Page (BDT, sandbox first) with one consistent formula with integer minor units (poisha).
+Payment security: Session API server-side, Success/Fail/Cancel callback URLs, `/api/payments/ipn`, Order Validation API checks (transaction ID, amount, currency, status), idempotency, no trusted callback params, status handling for VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED, and risk_level=1 delivery hold until admin verification.
 `isVerifiedPurchase: false` default, verified via order lookup.
 Product edits may require re-approval with status → pending.
 No application code written.

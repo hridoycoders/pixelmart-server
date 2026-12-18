@@ -29,11 +29,19 @@
 - [ ] Public product queries must require BOTH `status: 'approved'` AND `isActive: true`
 
 ### Purchase & Payment System
-- [ ] Order creation by buyers (from cart, with items array, price snapshots, sellerId per item, subtotal, platformCommission = Math.floor(subtotal × 0.10), total = subtotal, paymentAmount = total)
-- [ ] Order status tracking (draft, pending, paid, failed, refunded); payment status tracking includes pending, verified, failed, cancelled, refunded
-- [ ] Payment integration (Stripe or SSLCommerz)
+- [ ] Order creation by buyers (from cart, with items array, price snapshots, sellerId per item, subtotal, platformCommission = Math.floor(subtotal × 0.10), total = subtotal, paymentAmount = total; amounts in BDT poisha)
+- [ ] Order status tracking (draft, pending, paid, failed, refunded); payment status tracking includes pending, verified, failed, cancelled, expired, unattempted, refunded
+- [ ] Payment integration finalized as SSLCOMMERZ Hosted Payment Page (currency BDT; sandbox first during development, production/live later)
+- [ ] SSLCOMMERZ Session API integration server-side (`/gwprocess/v4/api.php`) with `store_id`/`store_passwd` from server environment variables, unique `tran_id`, decimal BDT `total_amount`, `currency=BDT`, mandatory product/customer fields, and redirect to `GatewayPageURL`
+- [ ] Success, Fail and Cancel callback URLs configured (`/api/payments/callback/success`, `/api/payments/callback/fail`, `/api/payments/callback/cancel`; untrusted browser redirects, never payment confirmation)
+- [ ] IPN endpoint implemented (`POST /api/payments/ipn`, `ipn_url`) with server-side Order Validation API lookup (`/validator/api/validationserverAPI.php` with `val_id`, `store_id`, `store_passwd`, `format=json`)
+- [ ] Transaction validation using SSLCOMMERZ Order Validation API: require `status` `VALID`/`VALIDATED` (reject `INVALID_TRANSACTION`), validate `tran_id`, exact amount in BDT/poisha, `currency`/`currency_type = BDT`, and `val_id`
+- [ ] Never trust frontend callback parameters as payment confirmation; payment confirmation only from validated IPN/callback reconciliation with Order Validation API
+- [ ] Handle `VALID` (verified/paid after validation), `FAILED`, `CANCELLED`, `EXPIRED`, and `UNATTEMPTED` appropriately: non-success statuses update payment attempt only, order stays pending/no download, retry allowed; paid orders never downgraded
+- [ ] Handle validated `risk_level = 1` by setting `deliveryHold: true` and holding digital delivery until admin additional verification releases hold (`POST /api/admin/orders/:id/release-hold`); `risk_level = 0` safe
+- [ ] All SSLCOMMERZ credentials in server environment variables (`SSLCOMMERZ_ENV`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SERVER_PUBLIC_URL`); sandbox credentials used in development; no secrets committed
 - [ ] Backend verification of payments (never trust client-provided payment status)
-- [ ] Payment webhook/verification endpoint for server-side verification (idempotent by provider transaction/event ID; official provider signature/IPN verification — Stripe `Stripe-Signature` header or SSLCommerz IPN validation; validates provider transaction IDs)
+- [ ] Payment idempotency: duplicate IPN/callback processing cannot create duplicate payments, seller earnings, or commission; unique `tranId` and partial unique validated providerPaymentId (`val_id`)
 - [ ] Order status updates based on payment verification
 - [ ] Refund functionality (admin only)
 - [ ] Platform 10% commission tracked on every order (`orders.platformCommission`, `payments.commissionAmount`)
@@ -42,7 +50,7 @@
 - [ ] Order items contain per-item: productId, sellerId, productTitle snapshot, price snapshot, quantity, commission, sellerEarning
 - [ ] An order may contain products from multiple sellers (items[i].sellerId differs); no top-level `orders.sellerId`
 - [ ] Seller earnings allocated per-order-item via largest-remainder method: `sellerEarning = item subtotal − item.commission`, reconciling Σ(item.commission) = order.platformCommission and Σ(item.sellerEarning) + order.platformCommission = subtotal
-- [ ] Duplicate payment webhook processing cannot create duplicate earnings or commission; commissionAmount recorded exactly once
+- [ ] Duplicate payment IPN/callback processing cannot create duplicate earnings or commission; commissionAmount recorded exactly once
 - [ ] Admin-only refund updates order and payment status to 'refunded'
 
 ### Reviews & Moderation
@@ -59,8 +67,8 @@
 - [ ] Aggregation pipeline across all 6 collections (not client-side looping)
 - [ ] Total users, sellers, buyers count
 - [ ] Total products, orders count
-- [ ] Total revenue calculation (cents)
-- [ ] Total platform commission earned (cents, 10% of revenue)
+- [ ] Total revenue calculation (poisha)
+- [ ] Total platform commission earned (poisha, 10% of revenue)
 - [ ] Recent orders count (last 30 days)
 - [ ] Top products by sales ranking
 - [ ] Dashboard accessible only to admin role
@@ -105,6 +113,7 @@
 - [ ] CSP via Next.js middleware
 - [ ] HttpOnly JWT cookies (no localStorage - survives page reloads)
 - [ ] Digital product files use private storage (`fileId` reference, signed download URLs)
+- [ ] Digital delivery blocked while `orders.deliveryHold: true` (SSLCOMMERZ risk_level=1) until admin verification release
 - [ ] Do not implement email verification (explicitly excluded per requirements)
 - [ ] Do not implement forgot password (explicitly excluded per requirements)
 - [ ] Blocked-user enforcement (isBlocked check on every request, 401 if blocked)
@@ -117,7 +126,7 @@
 - [ ] Modular architecture (separate folders for routes, models, middleware)
 - [ ] Text search index on product title/description/tags
 - [ ] Compound indexes for query performance (across all 6 collections)
-- [ ] Unique indexes where required (email, providerPaymentId, product+user reviews, category slug/name)
+- [ ] Unique indexes where required (email, `payments.tranId`, validated `providerPaymentId`, product+user reviews, category slug/name)
 - [ ] Response meta pagination (page, limit, total, totalPages)
 - [ ] Consistent error response format (success, error, code)
 
@@ -146,15 +155,21 @@
 
 ### Payment Challenges
 - [ ] Payment verification is backend-only (client cannot fake payment status)
-- [ ] Webhook endpoint validates provider's official signature/IPN mechanism (Stripe `Stripe-Signature` header with raw body + webhook secret; SSLCommerz IPN validation via official API/store credentials); no generic body signature field
-- [ ] Payment idempotency (same verified provider event/transaction repeated multiple times has no additional effect; partial unique index on `providerPaymentId`; unique event handling)
-- [ ] Provider transaction IDs validated against initialized payment/order (provider, amount, currency)
-- [ ] Test mode (Stripe) or sandbox (SSLCommerz) configured
-- [ ] Failed payments handled gracefully (payments.status 'failed', order remains current state, user notified, no download)
-- [ ] Cancelled payments handled (payments.status 'cancelled', order remains current state, cart preserved)
+- [ ] SSLCOMMERZ Hosted Payment Page integration uses server-side Session API (`/gwprocess/v4/api.php`), server-generated unique `tran_id`, BDT currency, and server-only sandbox credentials during development
+- [ ] Success/Fail/Cancel callback URLs implemented as server endpoints; callback parameters are never trusted as payment confirmation
+- [ ] IPN endpoint implemented (`/api/payments/ipn`) and validates every successful transaction via SSLCOMMERZ Order Validation API (`/validator/api/validationserverAPI.php`), requiring `status` `VALID`/`VALIDATED` and rejecting `INVALID_TRANSACTION`
+- [ ] Order Validation API validation confirms `tran_id`, exact amount in BDT (poisha-exact), `currency`/`currency_type = BDT`, and `val_id` before marking payment verified
+- [ ] Payment idempotency (duplicate/concurrent IPN/callback has no additional effect; unique `tranId`, partial unique `providerPaymentId`/`val_id`, no duplicate earnings/commission)
+- [ ] Status handling verified for `VALID`, `FAILED`, `CANCELLED`, `EXPIRED`, `UNATTEMPTED`: non-success attempts update payment status only, order remains pending with retry, no delivery, paid orders never downgraded
+- [ ] `risk_level = 1` from validated Order Validation API response sets `deliveryHold: true` and blocks digital downloads until admin additional verification releases hold; `risk_level = 0` allows delivery
+- [ ] Sandbox environment configured and tested during development; production/live credentials and endpoints switched later via environment variables only (no secrets committed)
+- [ ] Failed payments handled gracefully (payments.status 'failed', order remains pending, user notified, no download)
+- [ ] Cancelled payments handled (payments.status 'cancelled', order remains pending, cart preserved, no download)
+- [ ] Expired payments handled (payments.status 'expired', order remains pending, retry with new payment attempt)
+- [ ] Unattempted payments handled (payments.status 'unattempted', order remains pending, no download)
 - [ ] Platform 10% commission tracked and verified on every transaction (`orders.platformCommission`, `payments.commissionAmount` recorded once)
 - [ ] Payment amount = total = subtotal (not subtotal with commission)
-- [ ] Commission = Math.floor(subtotal × 0.10) on subtotal only; no duplicate earnings/commission on repeated webhooks
+- [ ] Commission = Math.floor(subtotal × 0.10) on subtotal only; no duplicate earnings/commission on repeated IPNs/callbacks
 
 ### AI Recommendations Challenges
 - [ ] Recommendations are not just random (based on category, purchase history, review data)
@@ -190,7 +205,7 @@
 ## Optional Requirements (Consider for Future)
 
 ### Possible Enhancements
-- [ ] Multi-currency support (orders/payments store `currency`; no USD assumption — single currency per order/payment)
+- [ ] Multi-currency support beyond the fixed BDT currency (current design is BDT only with amounts stored as integer poisha)
 - [ ] Subscription/digital membership products
 - [ ] Affiliate program for sellers
 - [ ] Advanced analytics (cohort analysis, conversion funnels)
@@ -221,6 +236,6 @@
 - [ ] `isApproved: true` default product status (use status: pending default)
 - [ ] Single `orders.sellerId` for whole order (items have individual sellerId)
 - [ ] Cart in a separate collection (draft orders within orders collection)
-- [ ] Client-marking payments as verified (backend webhook only)
+- [ ] Client-marking payments as verified (backend IPN + SSLCOMMERZ Order Validation API only; browser callbacks untrusted)
 
 ---

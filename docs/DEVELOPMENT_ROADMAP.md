@@ -27,7 +27,7 @@ Structured development phases covering every mandatory requirement, separated in
 - [ ] Set up three user roles: Admin, Seller, Buyer (role NOT selectable during registration)
 - [ ] Set up folder structure (routes, models, middleware, services)
 - [ ] Install Zod for request validation
-- [ ] Configure environment variables (.env.example)
+- [ ] Configure environment variables (.env.example with placeholders for `SSLCOMMERZ_ENV`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SERVER_PUBLIC_URL`; no secrets committed)
 
 ### Database Tasks
 - [ ] Define 6 Mongoose models (users, products, orders, payments, reviews, categories)
@@ -153,54 +153,70 @@ Structured development phases covering every mandatory requirement, separated in
 
 ### Frontend Tasks
 - [ ] Cart management UI (add/remove items, quantity adjustments)
-- [ ] Cart page with subtotal, `total = subtotal`, and platform commission shown as seller-share deduction (10%; never added to buyer total)
+- [ ] Cart page with subtotal, `total = subtotal`, and platform commission shown as seller-share deduction (10%; never added to buyer total; amounts formatted as BDT from integer poisha)
 - [ ] Purchase flow: "Buy Now" button on product detail
+- [ ] SSLCOMMERZ Hosted Payment Page redirect: initialize payment via backend, redirect browser to `paymentUrl` (`GatewayPageURL`); no embedded Easy Checkout JS
+- [ ] Checkout result pages for Success/Fail/Cancel callback redirects that query `GET /api/payments/:orderId` for canonical status (never trust URL/form callback params as confirmation)
+- [ ] Show pending/failed/cancelled/expired/unattempted states with retry option; show risk-verification hold message and block download UI when `deliveryHold: true`
 - [ ] Order confirmation page
 - [ ] User's order history page (buyer dashboard)
 - [ ] Order detail page with status indicator
 - [ ] Spinner/loading during purchase processing
-- [ ] Download link access for purchased digital products
+- [ ] Download link access for purchased digital products (only when paid/verified and not on delivery hold)
 
 ### Backend Tasks
 - [ ] Implement Cart Mongoose structure (within request flow, not separate collection; `orders` collection with `type: 'cart'` and `status: 'draft'`)
 - [ ] Create cart endpoints (`POST /api/cart`, `GET /api/cart`, `DELETE /api/cart/:itemId`)
 - [ ] Implement order creation from cart (`POST /api/orders`)
 - [ ] Order items stored in `orders.items` array with product references, price snapshots, sellerId per item
-- [ ] Implement platform commission (10% of subtotal) tracking
-- [ ] Implement payment integration (Stripe or SSLCommerz)
-- [ ] Implement webhook endpoint for payment provider
-- [ ] Implement payment verification logic (backend verified, never trust client)
-- [ ] Implement payment success/failure/cancelled handling
+- [ ] Implement platform commission (10% of subtotal) tracking in BDT poisha
+- [ ] Implement SSLCOMMERZ Hosted Payment Page integration (fixed provider; sandbox first, production later):
+  - [ ] Server-side Session API call `POST https://sandbox.sslcommerz.com/gwprocess/v4/api.php` using server env credentials, server-generated unique `tran_id`, decimal BDT `total_amount` derived exactly from poisha, `currency=BDT`, `product_profile=non-physical-goods`, customer/product fields, and callback/IPN URLs
+  - [ ] Return only `GatewayPageURL`/payment reference to client; never expose store credentials
+- [ ] Implement payment callback endpoints for Success, Fail, Cancel URLs (`/api/payments/callback/success|fail|cancel`) as untrusted browser redirects that never confirm status from callback parameters alone
+- [ ] Implement IPN endpoint (`POST /api/payments/ipn`, configured as `ipn_url`)
+- [ ] Implement Order Validation API verification (`/validator/api/validationserverAPI.php` with `val_id`, `store_id`, `store_passwd`, `format=json`); require `VALID` or `VALIDATED`, validate `tran_id`, amount (poisha-exact), currency `BDT`, and `val_id`; reject `INVALID_TRANSACTION`/mismatch
+- [ ] Handle all provider statuses appropriately: `VALID` → verified/paid after validation; `FAILED` → failed; `CANCELLED` → cancelled; `EXPIRED` → expired; `UNATTEMPTED` → unattempted; non-success keeps order pending (no download) and never downgrades paid orders
+- [ ] Handle validated `risk_level = 1`: record payment/order with `deliveryHold: true`; block downloads until admin additional verification and `POST /api/admin/orders/:id/release-hold`
+- [ ] Make payment processing idempotent for duplicate/concurrent IPN/callbacks (no duplicate earnings/commission/status regressions)
+- [ ] Never trust frontend callback parameters as payment confirmation; server validates via Order Validation API and IPN
 
 ### Database Tasks
 - [ ] Add `items` array to orders model ([{ productId, productTitle, price, quantity, sellerId, commission, sellerEarning }])
-- [ ] Add `subtotal`, `platformCommission`, `total`, `paymentAmount` fields to orders model
+- [ ] Add `subtotal`, `platformCommission`, `total`, `paymentAmount` fields to orders model (BDT poisha)
 - [ ] Add `paymentAmount` field (= `total` = `subtotal`, not subtotal + commission)
 - [ ] Add `type: enum ['cart', 'normal']` to orders model (`'cart'` = active cart, `'normal'` = completed order)
 - [ ] Add `isActiveCart: boolean` default: false (one active cart per buyer)
 - [ ] Add `status: enum ['draft', 'pending', 'paid', 'failed', 'refunded']` default: 'draft' to orders model
+- [ ] Add `deliveryHold: boolean` default: false, `deliveryHoldReleasedBy`, `deliveryHoldReleasedAt` to orders model for risk-level holds
+- [ ] Update payments model: `provider: enum ['sslcommerz']`, unique `tranId`, validated `providerPaymentId` (`val_id`) partial unique index, `bankTranId`, `providerStatus`, `currency: 'BDT'`, `riskLevel`, `riskTitle`, `deliveryHold`
+- [ ] Update payment status enum: `['pending', 'verified', 'failed', 'cancelled', 'expired', 'unattempted', 'refunded']`
 - [ ] Add largest-remainder commission allocation utility (deterministic tie-breaker: lower item index) so Σ(item.commission) = order.platformCommission and Σ(item.sellerEarning) + order.platformCommission = subtotal
-- [ ] Update payment status enum: `['pending', 'verified', 'failed', 'cancelled', 'refunded']`
 - [ ] Create compound indexes for buyer/seller order history with item seller references
 
 ### Testing Milestones
 - [ ] Cart: add/remove items, subtotal updates correctly; `platformCommission: 0`, `total = subtotal` (commission calculated only at checkout)
 - [ ] Purchase creates order with 'pending' status and items array with per-item sellerId, price snapshots, and largest-remainder commission/sellerEarning allocations
-- [ ] Payment webhook verifies payment via provider's official signature/IPN mechanism and updates order status, paymentVerified, paymentAmount = subtotal; commissionAmount recorded once
+- [ ] SSLCOMMERZ sandbox Session API returns `GatewayPageURL`; payment initialization stores pending attempt with unique `tranId`, `currency: 'BDT'`, exact amount = subtotal
+- [ ] Success/Fail/Cancel callback endpoints redirect browser correctly and cannot mark a payment verified/failed/cancelled from forged callback parameters
+- [ ] IPN `VALID` requires Order Validation API `VALID`/`VALIDATED` and matching `tran_id`, exact BDT amount, currency, `val_id`; `INVALID_TRANSACTION`/mismatch rejected with no state change
+- [ ] IPN `FAILED`, `CANCELLED`, `EXPIRED`, `UNATTEMPTED` update only payment attempt status appropriately; order remains pending, no download, retry allowed, paid orders never downgraded
+- [ ] Payment `verified` updates order `status: 'paid'`, `paymentVerified: true`, `paymentAmount = subtotal`, and records `commissionAmount` once
+- [ ] Validated `risk_level = 1` sets `deliveryHold: true` and blocks downloads until admin release after additional verification; `risk_level = 0` allows delivery
 - [ ] Order history shows user's orders with correct items (price snapshots, sellerId per item)
-- [ ] Payment failure handled gracefully (payments.status 'failed', order remains in current state, user notified, no download)
-- [ ] Cancelled payments handled (payments.status 'cancelled', order remains in current state, cart preserved)
-- [ ] Download link accessible only after verified payment (paymentVerified: true, order status 'paid')
+- [ ] Payment failure/cancel/expire/unattempted handled gracefully (retry available, no download access)
+- [ ] Download link accessible only after verified payment (`paymentVerified: true`, order status `'paid'`, `deliveryHold !== true`)
 - [ ] Multi-vendor order: items with different sellerIds handled correctly
-- [ ] Platform commission = Math.floor(subtotal × 0.10) calculated on subtotal only; buyer total = subtotal
-- [ ] Webhook idempotency: duplicate provider events do not create duplicate payments, earnings, or commission
+- [ ] Platform commission = Math.floor(subtotal × 0.10) calculated on subtotal only; buyer total = subtotal; BDT poisha conversion exact
+- [ ] IPN/callback idempotency: duplicate notifications do not create duplicate payments, earnings, or commission and do not regress finalized state
 - [ ] Admin-only refund endpoint updates order/payment to 'refunded'
 
 ### Deployment Milestones
-- [ ] Stripe test mode or SSLCommerz sandbox configured
-- [ ] End-to-end purchase flow works (cart → order → payment → download)
+- [ ] SSLCOMMERZ sandbox configured with server-only sandbox Store ID/password environment variables (`SSLCOMMERZ_ENV=sandbox`), public `SERVER_PUBLIC_URL` for callback/IPN URLs; no credentials committed
+- [ ] End-to-end sandbox purchase flow works (cart → order → Session API Hosted Page → callbacks/IPN validation → download)
 - [ ] Commission (10%) tracked correctly in orders and payments
-- [ ] Payment amount = subtotal (not subtotal + commission)
+- [ ] Payment amount = subtotal (not subtotal + commission), BDT only
+- [ ] Production/live SSLCOMMERZ credentials and endpoints configured later (after sandbox verification) as a deliberate environment switch
 
 ---
 
@@ -258,6 +274,7 @@ Structured development phases covering every mandatory requirement, separated in
 - [ ] Revenue chart/graph (using chart.js or framer-motion visualizations)
 - [ ] Users management table (list, search, role filtering)
 - [ ] Orders management table with status filters
+- [ ] Risk-hold review queue/action for `deliveryHold: true` orders (additional verification before `POST /api/admin/orders/:id/release-hold`)
 - [ ] Products management interface (approve/reject/archive products)
 - [ ] Export data functionality (CSV/JSON export)
 
@@ -283,6 +300,7 @@ Structured development phases covering every mandatory requirement, separated in
 - [ ] Total platform commission earned
 - [ ] Recent orders count (last 30 days)
 - [ ] Top products by sales ranking
+- [ ] Admin order management endpoints including admin-only refunds and risk-hold release (`POST /api/admin/orders/:id/release-hold`) after additional verification
 - [ ] Recent activity feed
 
 ### Backend Tasks (Seller Dashboard Stats)
@@ -294,7 +312,7 @@ Structured development phases covering every mandatory requirement, separated in
 
 ### Backend Tasks (Buyer Dashboard Stats)
 - [ ] Aggregation filtered by buyer's own activity (filtered by buyerId)
-- [ ] Metrics: total spent (cents), total orders count
+- [ ] Metrics: total spent (poisha), total orders count
 - [ ] Average order value calculation
 - [ ] Review count (number of reviews written)
 - [ ] Wishlist/favorites count
@@ -356,6 +374,7 @@ Structured development phases covering every mandatory requirement, separated in
 - [ ] Blocked-user enforcement tested (ensure blocked user cannot access any endpoint)
 - [ ] Seller application flow tested (pending/approved/rejected paths)
 - [ ] Product status moderation tested (pending → approved/rejected/archived)
+- [ ] SSLCOMMERZ IPN/callback validation, status handling (VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED), idempotency, and risk-hold release tested end-to-end
 
 ### Deployment Milestones
 - [ ] Vercel deployment with Preview URLs for each feature phase
@@ -374,7 +393,7 @@ Structured development phases covering every mandatory requirement, separated in
 | Phase 1 | Next.js + Tailwind working; Better Auth signup/login with cookie (scrypt default, top-level `modelName` mappings, 6 app collections); 6 Mongoose schemas in MongoDB; product status default `'pending'` |
 | Phase 2 | Auth survives page reloads, role verification from DB (not client), blocked-user enforcement, seller application flow, `sellerApplication: null` default (not `'pending'`) |
 | Phase 3 | Product listing with search/filter/sort/paginate, `status` and `isActive` filtering, product creation defaults to `status: 'pending'`, seller application null default verified, re-approval on important product edits |
-| Phase 4 | Cart (`type: 'cart'`, `status: 'draft'`) total = subtotal and `platformCommission: 0` until checkout; order creation creates items array (price snapshots, sellerId per item, largest-remainder commission/sellerEarning allocations); provider webhook verifies signature/IPN idempotently; paymentAmount = total = subtotal; commission recorded once; download after verified purchase; multi-vendor items handled; failed/cancelled payment behavior consistent; admin-only refunds |
+| Phase 4 | Cart (`type: 'cart'`, `status: 'draft'`) total = subtotal and `platformCommission: 0` until checkout; order creation creates items array (price snapshots, sellerId per item, largest-remainder commission/sellerEarning allocations); SSLCOMMERZ Hosted Payment Page Session API (sandbox first, BDT), Success/Fail/Cancel callback URLs (untrusted), IPN endpoint with Order Validation API validation of `tran_id`/amount/currency/status and idempotent processing; statuses VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED handled; `paymentAmount = total = subtotal`; commission recorded once; risk_level=1 delivery hold until admin release; download after verified purchase and no hold; multi-vendor items handled; admin-only refunds |
 | Phase 5 | Reviews require verified purchase (paid + paymentVerified order with matching product item), duplicate prevention, `moderationStatus` moderation (public approved only), recommendations return products, `isVerifiedPurchase` defaults to false and is computed at read time, wishlist/favorites works |
 | Phase 6 | Admin dashboard stats use aggregation (all 6 collections), seller dashboard shows own data only (filtered by `item.sellerId`), buyer dashboard shows own activity only (filtered by `buyerId`), role-based access verified, product moderation (approve/reject/archival) |
 | Phase 7 | Full test suite passing (all 3 roles), performance acceptable (< 500ms aggregations), production deploy successful |
