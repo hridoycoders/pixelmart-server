@@ -1,25 +1,38 @@
 # Dependencies
-node_modules
+node_modules/
 
-# Environment Variables
-.env*.local
+# Environment variables (never commit secrets)
+.env
+.env.*
 .env.local
 .env.development.local
-.env.test.local
 .env.production.local
+.env.test.local
 
-# Production build
-dist
-build
+# Build output / coverage
+dist/
+build/
+coverage/
+.next/
 
 # Logs
-logs
+logs/
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 
-# IDE
+# IDE / editor files
 .vscode/
 .idea/
+*.swp
+*.swo
+*.suo
 
-# Binary runtime artifacts
-.asar
+# OS files
 .DS_Store
+Thumbs.db
+
+# Runtime/binary artifacts
+.asar

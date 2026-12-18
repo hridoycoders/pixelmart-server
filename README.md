@@ -6,46 +6,45 @@ Backend repository for the PixelMart digital product marketplace.
 - **Runtime**: Node.js with ES Modules
 - **Framework**: Express.js with modular architecture
 - **Database**: MongoDB with Mongoose ODM
-- **Authentication**: Better Auth with MongoDB adapter
-- **API**: RESTful endpoints with consistent error handling
+- **Authentication**: Better Auth with `@better-auth/mongo-adapter` (default scrypt password hashing)
+- **API**: RESTful endpoints with consistent `/api/` prefix and error handling
 - **AI**: Express backend AI-powered product recommendations
 - **Payment**: Stripe or SSLCommerz integration (pending decision)
 
 ## Architecture Documentation
-The complete project architecture is documented in the root repository:
-- `PROJECT_ARCHITECTURE.md` - Full system architecture
-- `DATABASE_SCHEMA.md` - MongoDB collection schemas (6 application collections)
-- `API_DOCUMENTATION.md` - RESTful API reference (39+ endpoints)
-- `DEVELOPMENT_ROADMAP.md` - 7-phase implementation roadmap
-- `REQUIREMENT_CHECKLIST.md` - All original assignment requirements
+
+The central architecture documentation is maintained in this repository under [`docs/`](./docs):
+
+- [PROJECT_ARCHITECTURE.md](./docs/PROJECT_ARCHITECTURE.md) — Full system architecture
+- [DATABASE_SCHEMA.md](./docs/DATABASE_SCHEMA.md) — MongoDB collection schemas (6 application collections)
+- [API_DOCUMENTATION.md](./docs/API_DOCUMENTATION.md) — API reference
+- [DEVELOPMENT_ROADMAP.md](./docs/DEVELOPMENT_ROADMAP.md) — Implementation roadmap
+- [REQUIREMENT_CHECKLIST.md](./docs/REQUIREMENT_CHECKLIST.md) — Assignment requirements
+- [FINAL_REPORT.md](./docs/FINAL_REPORT.md) — Consistency audit report
+
+The root documentation folder is not a separate Git repository; `docs/` in this Server repository is the central location. The Client README links to these files.
 
 ## Repository Responsibilities
-- Express.js backend API implementation
-- Better Auth configuration with MongoDB adapter (`modelName: "users"`)
-- JWT authentication with HttpOnly cookie session management
-- Role-Based Access Control (RBAC) for Admin, Seller, Buyer
-- Product CRUD operations with status moderation (`pending` → `approved` → `rejected`/`archived`)
-- Multi-vendor order management with per-item seller references
-- Payment initialization, verification, and webhook handling
-- Platform 10% commission tracking (`Math.floor(subtotal × 0.10)`)
-- Seller earnings calculation (90% of subtotal to seller)
-- Secure digital product file storage via `fileId` references
-- Product approval/rejection/archival by admin
-- Seller application flow (pending → approved/rejected by admin)
-- MongoDB indexing strategy and aggregation pipelines
-- Admin dashboard statistics across all 6 collections
-- Blocked-user enforcement and security middleware
+- Express.js backend API implementation (planned; not yet implemented)
+- Better Auth configuration with `@better-auth/mongo-adapter`, top-level `modelName` mappings (`users`, `sessions`, `accounts`), and default scrypt hashing
+- JWT/session authentication with HttpOnly cookies
+- Role-Based Access Control (RBAC) for Admin, Seller, Buyer — roles server-controlled; new users default to buyer; seller role only after admin approval
+- Product CRUD with moderation lifecycle (`pending` default → `approved`/`rejected`/`archived`), public listing requires `status: 'approved'` AND `isActive: true`
+- Multi-vendor order management with per-item `sellerId` and price snapshots (no top-level `orders.sellerId`)
+- Cart as draft orders in `orders` collection (`type: 'cart'`, `status: 'draft'`)
+- Payment initialization and server-side provider webhook verification (official Stripe signature header or SSLCommerz IPN validation), idempotent processing, provider transaction ID validation
+- Payment formula: `subtotal = Σ(price × qty)`, `platformCommission = Math.floor(subtotal × 0.10)`, `sellerNetEarning = subtotal − platformCommission`, `total = subtotal`, `paymentAmount = total`; buyer pays subtotal only
+- Largest-remainder commission allocation per item with deterministic tie-breaker, reconciling with order-level commission
+- Admin-only refunds updating order/payment to `refunded`
+- Reviews: verified-purchase check at read time from paid orders, `isVerifiedPurchase` defaults false, `moderationStatus: enum ['pending','approved','rejected']` default `pending`, admin moderation queue
+- Private storage references (`fileId`) and signed time-limited download URLs with verified-purchase ownership checks
+- MongoDB indexing strategy and aggregation pipelines for Admin/Seller/Buyer dashboards, plus AI recommendation logic and environment-variable configuration
 
 ## Getting Started
-```bash
-npm install
-npm run dev
-```
+Application code is not yet implemented. Phase 1 setup will initialize the Node.js/Express project here.
 
 ## Notes
-- This repository contains only the backend/server-side implementation.
-- Frontend client implementation is in the `pixelmart-client` repository.
-- Database schemas are documented in `DATABASE_SCHEMA.md` at the project root.
-- API specifications are in `API_DOCUMENTATION.md` at the project root.
-- See root `PROJECT_ARCHITECTURE.md` for full system design.
-- Payment gateway and AI provider choices are explicitly marked as pending decisions.
+- This repository contains only server-side setup/docs; no application source code has been written yet.
+- Frontend implementation belongs in [pixelmart-client](https://github.com/hridoycoders/pixelmart-client).
+- No `.env` or secret files are tracked; see `docs/PROJECT_ARCHITECTURE.md` for environment variable planning.
+- Payment gateway, AI provider, storage provider, and checkout flow choices remain pending decisions documented in `docs/FINAL_REPORT.md`.
