@@ -15,12 +15,48 @@ function parsePort(value, fallback) {
   return port;
 }
 
+function normalizeOrigin(entry) {
+  if (entry === "*") {
+    throw new Error(
+      'Invalid CLIENT_ORIGIN: wildcard "*" is not allowed when credentials are enabled. List explicit http(s) origins instead.',
+    );
+  }
+
+  let url;
+  try {
+    url = new URL(entry);
+  } catch {
+    throw new Error(
+      "Invalid CLIENT_ORIGIN entry: expected an explicit http(s) origin such as https://example.com.",
+    );
+  }
+
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Invalid CLIENT_ORIGIN entry: only http(s) origins are supported.");
+  }
+  if (url.username || url.password) {
+    throw new Error("Invalid CLIENT_ORIGIN entry: origins must not contain credentials.");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Invalid CLIENT_ORIGIN entry: expected an origin without a path, query, or hash.");
+  }
+
+  return url.origin;
+}
+
 function parseOrigins(value, fallback) {
   const raw = value?.trim() || fallback;
-  return raw
+  const entries = raw
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean);
+
+  if (entries.length === 0) {
+    throw new Error("Invalid CLIENT_ORIGIN: at least one explicit http(s) origin is required.");
+  }
+
+  // Deduplicate normalized origins so CORS and Better Auth share the same allowlist.
+  return [...new Set(entries.map(normalizeOrigin))];
 }
 
 function parseNodeEnv(value) {

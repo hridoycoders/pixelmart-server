@@ -4,6 +4,8 @@ Backend repository for the PixelMart digital product marketplace.
 
 **Phase 1 infrastructure is implemented** in this repository. Marketplace business features are intentionally deferred to later phases (see [Remaining Work](#remaining-work-phase-2)). The only public API endpoint currently implemented is the infrastructure health check.
 
+> **Verification status:** Real MongoDB connectivity and database-backed Better Auth flows require a valid test `MONGODB_URI` (and `BETTER_AUTH_SECRET`). Without one, the server truthfully reports `database: "not_configured"` or `"disconnected"` and the auth handler is not mounted. Phase 2 should not begin until the real database/auth verification passes against a dedicated test database.
+
 ## Technology Stack (Phase 1)
 
 - **Runtime**: Node.js (`>=20.19.0`) with JavaScript ES Modules
@@ -81,6 +83,8 @@ Edit `.env` with your local values. Never commit `.env`.
 - To start without a database, leave `MONGODB_URI` empty. The server starts and `/api/health` truthfully reports `"database": "not_configured"`.
 - To connect MongoDB, set `MONGODB_URI`. The server attempts the connection at startup; if the connection fails, it still starts and `/api/health` reports `"database": "disconnected"` (credentials are redacted from logs).
 - To mount the Better Auth foundation handler at `/api/auth/*`, a successful MongoDB connection and a non-empty `BETTER_AUTH_SECRET` (secure random value of at least 32 characters) are required. Full auth flows/UI/RBAC are Phase 2 work.
+- Use a dedicated test database (for example `pixelmart_test`) for auth verification; never point tests at production user data.
+- `CLIENT_ORIGIN` accepts comma-separated explicit origins only (for example `http://localhost:3000,https://app.example.com`). Entries are validated and normalized (trailing slash removed); wildcard `*`, credentials, and paths are rejected because CORS is configured with credentials.
 
 ### Scripts
 
@@ -135,7 +139,7 @@ Copy `.env.example` to `.env` and fill in local values. Secrets are never commit
 | `MONGODB_URI` | Yes | MongoDB connection string (optional for starting without DB) |
 | `BETTER_AUTH_SECRET` | Yes (auth foundation) | Server-only random secret for Better Auth |
 | `BETTER_AUTH_URL` | Yes (auth foundation) | Base URL of the server for Better Auth (default `http://localhost:<PORT>`) |
-| `CLIENT_ORIGIN` | Yes | Allowed client origin(s) for CORS/trusted origins; comma-separated list supported |
+| `CLIENT_ORIGIN` | Yes | Allowed client origin(s) for CORS and Better Auth trusted origins; comma-separated explicit http(s) origins (wildcards rejected; normalized without trailing slash) |
 | `SERVER_PUBLIC_URL` | Reserved | Public server URL used for callback URLs in Phase 4 |
 | `SSLCOMMERZ_ENV` | Reserved (Phase 4) | `sandbox` first; production/live later |
 | `SSLCOMMERZ_STORE_ID` | Reserved (Phase 4) | Server-only SSLCOMMERZ store ID |
@@ -151,7 +155,9 @@ Copy `.env.example` to `.env` and fill in local values. Secrets are never commit
 
 - `.env`, `.env.*` (except `.env.example`), dependencies, build output, coverage, logs, and IDE files are Git-ignored.
 - No credentials, secrets, or environment files are tracked.
-- CORS only allows configured `CLIENT_ORIGIN` origin(s) and enables credentials for HttpOnly cookies.
+- CORS only allows configured `CLIENT_ORIGIN` origin(s) and enables credentials for HttpOnly cookies. Wildcard origins are rejected, and `CLIENT_ORIGIN` entries are validated and normalized.
+- Better Auth keeps its secure defaults: session cookies are HttpOnly and `SameSite=Lax`; `Secure` is enabled when `BETTER_AUTH_URL` is HTTPS, so production must set an HTTPS `BETTER_AUTH_URL` and use HTTPS. Keep the Client and API on the same site (for example `https://app.example.com` and `https://api.example.com`) so the `SameSite=Lax` session cookie is sent; no security setting is weakened for local development.
+- Better Auth origin/CSRF checks remain enabled. Browser requests from untrusted origins are rejected, and `trustedOrigins` is restricted to configured `CLIENT_ORIGIN` values. Keep `NODE_ENV=production` in production; Better Auth relaxes its origin check in its test mode.
 - Helmet sets security headers; `x-powered-by` is disabled.
 - Database connection strings are redacted from logs.
 - Better Auth `role`, `sellerApplication`, and `isBlocked` are configured as server-controlled (`input: false`), so clients cannot assign elevated roles at signup. The default role is `buyer`.
