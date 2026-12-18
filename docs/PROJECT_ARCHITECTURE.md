@@ -27,7 +27,11 @@ PixelMart is a full-stack digital product marketplace built with a **separation 
 |----------|-----------|
 | **Exactly three roles** (Admin, Seller, Buyer) | Simpler RBAC, clearer permission boundaries, meets requirement exactly |
 | **Role NOT selectable during registration** | All new users default to `role: 'buyer'`; seller role achieved only through approved application flow |
-| **JWT in HttpOnly cookie** (not localStorage) | Survives page reloads (re-verified on each request), prevents XSS theft |
+| **Better Auth database-backed session in HttpOnly cookie** (not localStorage) | Supported default `@better-auth/mongo-adapter` behavior persists sessions in `sessions`; session token in HttpOnly cookie, re-verified against DB on each request, prevents XSS theft |
+| **Better Auth database-backed sessions** | Default adapter behavior creates database-backed sessions in `sessions`; no unsupported `storeSessionInDatabase` option is used; string user IDs preserved |
+| **AI provider: OpenAI API (backend-only)** | Express backend makes all OpenAI API requests using server-only `OPENAI_API_KEY`; model configurable via `OPENAI_MODEL`; key never exposed to frontend; no AI calls in Phase 1 |
+| **File storage: private AWS S3 bucket** | Paid digital files remain private (no public access); server stores the S3 object key in `fileId` and generates short-lived presigned URLs only after server-side purchase/ownership verification; no upload/download in Phase 1 |
+| **One-page Checkout** | Cart review, server-derived order summary, and payment initiation belong to one checkout experience; preserves order/payment backend architecture; not implemented in Phase 1 |
 | **Never trust client-provided roles or user IDs** | Security fundamental - all roles/IDs verified from MongoDB database |
 | **Digital product files use private storage** | Prevents unauthorized file access, protects intellectual property |
 | **Payments verified by backend only** | Critical: client cannot fake payment status; SSLCOMMERZ callbacks/IPN are validated server-side with the official Order Validation API |
@@ -36,8 +40,8 @@ PixelMart is a full-stack digital product marketplace built with a **separation 
 | **Never trust callback parameters** | Success/Fail/Cancel callback URLs are browser redirects only; canonical payment state comes from the IPN endpoint plus server-side Order Validation API checks |
 | **Dashboard statistics use MongoDB aggregation** | Efficient server-side computation across all 6 application collections |
 | **Search, filtering, sorting and pagination work together** | Synergistic indexing, compound queries, unified response meta |
-| **Authentication must survive page reloads** | JWT stored in HttpOnly cookie, re-verified on each request from DB |
-| **All ownership checks happen on server** | Extract user from JWT, query DB to confirm ownership, return 403 if unauthorized |
+| **Authentication must survive page reloads** | Better Auth database-backed session referenced by HttpOnly cookie, re-verified on each request from DB |
+| **All ownership checks happen on server** | Extract authenticated user from verified Better Auth session, query DB to confirm ownership, return 403 if unauthorized |
 | **Do not implement email verification or forgot password** | Explicitly prohibited in requirements |
 | **Never expose API secrets or database credentials** | Never in frontend code, environment variables, or client responses |
 | **Refunds are Admin-only** | Never seller-controlled; admin processes refunds via payment verification |
@@ -64,7 +68,7 @@ PixelMart is a full-stack digital product marketplace built with a **separation 
 ### Request Flow
 1. Client makes request to Next.js route (`/api/products`, `/api/auth/login`, etc.)
 2. Next.js forwards request to Express backend (same origin, development) or direct production call
-3. Express validates authentication (JWT from HttpOnly cookie via Better Auth middleware)
+3. Express validates authentication (Better Auth database-backed session from HttpOnly cookie via Better Auth middleware)
 4. Express validates request body/query parameters (Zod validation)
 5. Express queries MongoDB via Mongoose
 6. Express returns JSON response
@@ -74,12 +78,14 @@ PixelMart is a full-stack digital product marketplace built with a **separation 
 ```json
 {
   "success": true,
-  "data": { ... },
-  "meta": {
-    "page": 1,
-    "limit": 10,
-    "total": 50,
-    "totalPages": 5
+  "data": {
+    "...": "...",
+    "meta": {
+      "page": 1,
+      "limit": 10,
+      "total": 50,
+      "totalPages": 5
+    }
   }
 }
 ```
@@ -98,10 +104,10 @@ PixelMart is a full-stack digital product marketplace built with a **separation 
 ## Authentication Flow
 
 ### Authentication Provider: Better Auth
-- **Library**: `better-auth` with `mongodb-adapter`
-- **Adapter**: MongoDB store for sessions and users (configuration-dependent)
-- **JWT**: Signed tokens for stateless authentication
-- **Session Management**: Cookie-based sessions with HttpOnly flag
+- **Library**: `better-auth` with `@better-auth/mongo-adapter`
+- **Adapter**: `mongodbAdapter(db)` using MongoDB for users, sessions, and accounts (finalized configuration)
+- **Sessions**: Database-backed sessions using the supported default adapter behavior; sessions persisted in the `sessions` collection (no unsupported `storeSessionInDatabase` option)
+- **Session Cookie**: Better Auth session token stored in an HttpOnly cookie and verified against the database on each request
 
 ### Better Auth MongoDB Adapter Collections (Configuration-Dependent)
 Better Auth requires these collections, but the `user` collection may map to the application `users` collection via `modelName: "users"`, avoiding double-counting:
@@ -115,7 +121,7 @@ Better Auth requires these collections, but the `user` collection may map to the
 
 **Important**: The assignment requires "exactly six primary MongoDB collections" for application data. Better Auth's MongoDB adapter internally manages collections, but with `modelName: "users"` configuration, Better Auth's `user` collection maps to the application `users` collection. The "exactly six" refers to the application's core collections: `users`, `products`, `orders`, `payments`, `reviews`, `categories`.
 
-**Recommended Configuration (official Better Auth form)**:
+**Finalized Configuration (official Better Auth form)**:
 ```typescript
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
@@ -125,8 +131,16 @@ const client = new MongoClient(process.env.MONGODB_URI);
 const db = client.db();
 
 export const auth = betterAuth({
-  // Model names are top-level Better Auth blocks — NOT mongodbAdapter() options
-  user:    { modelName: "users" },
+  secret: process.env.BETTER_AUTH_SECRET,
+  baseURL: process.env.BETTER_AUTH_URL,
+  // Model names and server-controlled user role are top-level Better Auth blocks
+  user: {
+    modelName: "users",
+    additionalFields: {
+      // Server-controlled: clients cannot submit a role during signup
+      role: { type: "string", required: false, defaultValue: "buyer", input: false },
+    },
+  },
   session: { modelName: "sessions" },
   account: { modelName: "accounts" },
   emailAndPassword: { enabled: true },
@@ -137,22 +151,23 @@ export const auth = betterAuth({
 **Verified Better Auth facts:**
 - Install/import the adapter as `@better-auth/mongo-adapter` (`mongodbAdapter`).
 - No `storeSessionInDatabase` option is used — it is not a supported adapter option.
+- **Sessions:** Better Auth's supported default behavior stores database-backed sessions in the `sessions` collection and references the session from an HttpOnly cookie.
 - **Password hashing:** Better Auth uses **scrypt** by default (official default). It does **not** use bcrypt by default.
 - **Password storage:** the credential password lives in the `accounts` collection with `providerId: "credential"`. It is not stored in a `users.password` field and not in `accessToken`.
-- Role and seller-application fields are application-managed and server-controlled; clients cannot set `role` at signup, and every new user defaults to `role: "buyer"`.
+- Role and seller-application fields are server-controlled (`additionalFields` with `input: false` for role); clients cannot set `role` at signup, and every new user defaults to `role: "buyer"`.
 
 This results in 6 application collections + Better Auth `sessions`, `accounts`, and `verification` collections, with Better Auth's `user` mapped to application `users`.
 
 ### Login/Logout Flow
-1. **Login**: User submits credentials → Better Auth validates → JWT issued → Set in HttpOnly cookie
-2. **Session Verification**: On every request, Better Auth middleware verifies JWT from cookie
-3. **Page Reload**: JWT stored in HttpOnly cookie survives page reloads (re-verified on each request from DB)
-4. **Logout**: Cookie cleared, session invalidated in Better Auth's `session` collection
+1. **Login**: User submits credentials → Better Auth validates → database-backed session created in `sessions` → HttpOnly session cookie set
+2. **Session Verification**: On every request, Better Auth middleware verifies the session token from the cookie against the `sessions` collection
+3. **Page Reload**: HttpOnly session cookie survives page reloads (session re-verified on each request from DB)
+4. **Logout**: Cookie cleared and session invalidated/deleted in Better Auth's `sessions` collection
 
-### Token Storage
-- **Never store JWT in localStorage** (XSS vulnerability)
-- **Store in HttpOnly cookie** - accessible only by server
-- **Cookie attributes**: `SameSite=lax`, `Secure` (production), `maxAge` set to token expiry
+### Session Token Storage
+- **Never store session tokens in localStorage** (XSS vulnerability)
+- **Store the Better Auth session token in an HttpOnly cookie** - inaccessible to client-side JavaScript
+- **Cookie attributes**: `SameSite=lax`, `Secure` (production), `maxAge` set to session expiry
 
 ### Role Assignment (Never from Client, Always from DB)
 - **Buyer**: Default role during public registration (no role field accepted). All new users are buyers.
@@ -163,7 +178,7 @@ This results in 6 application collections + Better Auth `sessions`, `accounts`, 
   - On approval: user's `role` is updated to 'seller' and `sellerApplication` → 'approved'
   - On rejection: user stays as `role: 'buyer'` and `sellerApplication` → 'rejected'
 - **Admin**: Created via admin onboarding only, not available to public
-- **Role verification middleware**: Always checks `users.role` from database, never from request body/params or JWT payload alone
+- **Role verification middleware**: Always checks `users.role` from database, never from request body/params or cookie claims alone
 
 ---
 
@@ -192,7 +207,7 @@ Three defined roles with specific permissions:
 - **Rule**: All ownership checks happen on the server
 - **Pattern**: Before performing any action, verify the authenticated user owns the resource
 - **Implementation**: 
-  1. Extract user ID from JWT (verified by Better Auth middleware)
+  1. Extract authenticated user ID from verified Better Auth session (middleware verifies session against DB)
   2. Query database to confirm ownership/authorization
   3. Only proceed if ownership confirmed
   4. Return 403 if unauthorized
@@ -200,7 +215,7 @@ Three defined roles with specific permissions:
 ### Never Trust Client Input
 - Client-provided user IDs are rejected
 - Client-provided role values are ignored
-- All IDs come from authenticated JWT, not request body/params
+- All IDs come from the verified authenticated session, not request body/params
 - Registration never accepts `role` from client
 
 ### Security Headers
@@ -224,11 +239,12 @@ Three defined roles with specific permissions:
 - Blocked status enforced on every request
 
 ### Digital Product Security
-- File storage: Vercel Blob (private) or self-hosted private storage
-- **Store `fileId` in MongoDB**, not raw file paths or URLs
-- **Generate short-lived signed download URLs** for file access
-- Never expose actual file paths or storage keys to client
-- Download endpoint verifies purchase ownership before serving file
+- File storage: **private AWS S3 bucket** (no public access; bucket remains private)
+- **Store the S3 object key in `fileId`** in MongoDB, not raw file paths or URLs
+- **Generate short-lived AWS S3 presigned URLs** for file access only after server-side purchase and ownership verification
+- Never expose actual file paths, S3 bucket details, object keys, or storage credentials to client
+- Download endpoint verifies purchase ownership (and no `deliveryHold`) before generating a presigned URL
+- File upload and download are **not implemented in Phase 1**
 
 ### Platform Commission (10%)
 - On every order, 10% of subtotal goes to platform as commission
@@ -265,7 +281,7 @@ All dashboard stats use MongoDB aggregation (not client-side looping) for perfor
 | Code | Meaning | When Returned |
 |------|---------|---------------|
 | 400 | Bad Request | Invalid input, validation failure, missing required fields |
-| 401 | Unauthorized | Missing/invalid JWT, blocked account, not authenticated |
+| 401 | Unauthorized | Missing/invalid session cookie, blocked account, not authenticated |
 | 403 | Forbidden | Ownership check failed, role insufficient (e.g., seller trying admin function), not authorized |
 | 404 | Not Found | Product, order, user not found |
 | 422 | Unprocessable Entity | Validation errors (Zod), business rule violations |
@@ -279,6 +295,7 @@ All dashboard stats use MongoDB aggregation (not client-side looping) for perfor
 
 | Endpoint | Public | Buyer | Seller (approved) | Admin |
 |----------|--------|-------|-------------------|-------|
+| `/api/health` | ✓ | ✓ | ✓ | ✓ |
 | `/api/auth/signup` | ✓ | — | — | — |
 | `/api/auth/login` | ✓ | — | — | — |
 | `/api/auth/logout` | ✗ | ✓ | ✓ | ✓ |
@@ -329,13 +346,15 @@ All dashboard stats use MongoDB aggregation (not client-side looping) for perfor
 
 ## AI-Powered Product Recommendations
 
-### Express Backend Integration
+### Express Backend OpenAI Integration (Final)
+- AI provider is **OpenAI API**, called **only from the Express backend** — never directly from the browser/client.
 - AI recommendation endpoint: `GET /api/products/recommendations`
-- AI provider configured through environment variables (e.g., OPENAI_API_KEY, etc.)
+- Configuration through server-only environment variables: `OPENAI_API_KEY` and `OPENAI_MODEL` (model configurable without code changes). The API key is never exposed to the frontend, logged, or returned in any response.
 - Product context supplied to the model: category, price range, tags, recent order history, verified purchase ratings
-- Recommendation response format: array of product summaries with `id`, `title`, `price`, `fileType`, `reason`
-- Loading and error handling (503 if AI provider unavailable, fallback to trending products)
+- Recommendation response format: array of product summaries with `id`, `title`, `price`, `fileType`, `reason`, sanitized/validated before returning to client
+- Loading and error handling (503 if OpenAI API unavailable, fallback to trending products)
 - Safe handling of AI-generated output: validate and sanitize before returning to client
+- **No OpenAI/AI calls are made during Phase 1** (foundation/setup only)
 
 ### Recommendation Algorithm (Express middleware)
 1. Analyze buyer's order history (from `orders` collection)
@@ -352,7 +371,7 @@ All dashboard stats use MongoDB aggregation (not client-side looping) for perfor
 ### Critical Security Pattern
 Every mutating endpoint must enforce ownership at the server level:
 
-1. **Extract user ID** from Better Auth JWT (middleware attaches `req.user` from verified cookie)
+1. **Extract authenticated user ID** from verified Better Auth session (middleware verifies session from HttpOnly cookie against DB and attaches `req.user`)
 2. **Query database** to confirm the user's role and ownership
 3. **Check conditions** before proceeding:
    - Seller must have `sellerApplication: 'approved'` AND `role: 'seller'`
@@ -366,7 +385,7 @@ Every mutating endpoint must enforce ownership at the server level:
 ### Never Trust Client-Provided IDs
 - Product IDs in API requests must be verified against DB
 - Order IDs must be verified against user's order history
-- User IDs in URLs must match the authenticated user from JWT
+- User IDs in URLs must match the authenticated user from the verified session
 - Role values from client are ignored; always checked from `users.role` in database
 - Item price snapshots from checkout time are used; never trust client-provided prices after purchase
 
@@ -421,13 +440,14 @@ Every mutating endpoint must enforce ownership at the server level:
 1. Buyer purchases product → order items contain sellerId and price snapshots → payment verified → order status → 'paid'
 2. Download endpoint: `GET /api/downloads/:productId`
 3. Endpoint verifies:
-   - User is authenticated (JWT cookie) and has role `buyer`
+   - User is authenticated (Better Auth database-backed session cookie) and has role `buyer`
    - User is not blocked (`users.isBlocked: false`)
    - User had a verified purchase: order exists in `orders` collection where `buyerId` matches authenticated user, `paymentVerified: true`, order `status: 'paid'`, `deliveryHold` is not `true`, and `items.$elemMatch: { productId }`
    - Product has `status: 'approved'` (moderation check)
-4. If all checks pass, signed download URL returned (downloads are blocked while `deliveryHold: true`, e.g., SSLCOMMERZ `risk_level = 1` pending additional verification)
-5. URL time-limited (e.g., 24 hours) and authenticated (contains signed JWT or signed token)
-6. Actual file stored in private storage with `fileId` reference (not exposed to client)
+4. If all checks pass, a short-lived AWS S3 presigned download URL is generated server-side and returned (downloads are blocked while `deliveryHold: true`, e.g., SSLCOMMERZ `risk_level = 1` pending additional verification)
+5. Presigned URL is short-lived and generated only after server-side purchase/ownership verification (no permanent/public URLs)
+6. Actual file remains in a private AWS S3 bucket referenced by `fileId` (S3 object key; not exposed to client)
+7. File upload/download is not implemented during Phase 1
 
 ### Never Expose
 - Actual file paths or storage keys to client
@@ -486,9 +506,22 @@ Every mutating endpoint must enforce ownership at the server level:
 
 ---
 
+## Checkout Experience (One-Page Checkout)
+
+- Checkout is a **single page** combining cart review/edit, server-derived order summary, and payment initiation in one checkout experience.
+- There is no multi-step checkout wizard. The same page uses the existing backend architecture:
+  1. Cart endpoints (`POST /api/cart`, `GET /api/cart`, `DELETE /api/cart/:itemId`) manage draft cart items.
+  2. Order summary is computed server-side from product price snapshots in poisha (`subtotal`, `total = subtotal`; platform commission is never added to buyer total and is shown only as seller-share deduction if displayed).
+  3. `POST /api/orders` converts the active cart into a pending order with items, price snapshots, per-item `sellerId`, and largest-remainder commission allocation.
+  4. `POST /api/payments/initialize` creates the SSLCOMMERZ Hosted Payment Page session and returns `paymentUrl`; the browser is redirected to SSLCOMMERZ.
+- Client-supplied amounts, commission, currency, order status, or payment status are never accepted; all totals are derived server-side.
+- Checkout implementation is **Phase 4**, not part of Phase 1 setup.
+
+---
+
 ## Environment Variables (Documentation Only)
 
-No `.env` files or secrets are committed. Future implementation will use environment variables (and an example file without real values created during Phase 1):
+No `.env` files or secrets are committed. Environment configuration is provided through Git-ignored `.env` files locally, with committed `.env.example` placeholders containing no real values:
 
 | Variable | Scope | Purpose |
 |----------|-------|---------|
@@ -502,11 +535,11 @@ No `.env` files or secrets are committed. Future implementation will use environ
 | `SSLCOMMERZ_ENV` | Server | `sandbox` in development (default) or `live` later in production; selects official sandbox vs live Session/Order Validation API endpoints |
 | `SSLCOMMERZ_STORE_ID` | Server | SSLCOMMERZ Store ID (sandbox store ID during development; live store ID later). Server-only, never committed |
 | `SSLCOMMERZ_STORE_PASSWORD` | Server | SSLCOMMERZ Store Password matching the selected environment (sandbox during development; live later). Server-only, never committed |
-| `AI_PROVIDER`, provider API key (e.g. `OPENAI_API_KEY`) | Server | AI provider configuration (pending provider choice) |
-| Storage provider credentials (e.g. BLOB/S3) | Server | Private file storage (pending provider choice) |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | Server | OpenAI API key and configurable model identifier for backend-only AI recommendations; never exposed to frontend; no AI calls in Phase 1 |
+| `AWS_REGION`, `AWS_S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Server | Private AWS S3 bucket and server-only credentials for digital product storage; server generates short-lived presigned URLs only after verified purchase/ownership check; no uploads/downloads in Phase 1 |
 | `NEXT_PUBLIC_API_URL` | Client | Public backend API base URL (no secrets) |
 
-Client-side code must never receive server secrets. SSLCOMMERZ store credentials, AI, storage, and database credentials remain server-only. Sandbox Store ID/password are used via server environment variables during development; production/live credentials are configured later via server environment variables (never in source or client bundles). No `.env` files or real credentials are committed.
+Client-side code must never receive server secrets. SSLCOMMERZ store credentials, OpenAI API key, AWS S3 credentials, and database credentials remain server-only. Sandbox SSLCOMMERZ Store ID/password are used via server environment variables during development; production/live credentials are configured later via server environment variables (never in source or client bundles). The AWS S3 bucket remains private and OpenAI/AI calls are backend-only. No `.env` files or real credentials are committed.
 
 ---
 
@@ -516,17 +549,21 @@ Client-side code must never receive server secrets. SSLCOMMERZ store credentials
 |---|------|-----------|
 | 1 | Product status | `status: 'pending'` default; never default 'approved'. Values: pending, approved, rejected, archived. Public queries require `status: 'approved' AND isActive: true`. |
 | 2 | Multi-vendor orders | Removed `orders.sellerId`. Each order item contains its own `sellerId`. Order may contain products from multiple sellers. |
-| 3 | Better Auth collections | 6 application collections only. Better Auth `user` mapped via `modelName: "users"` to avoid double-counting. `session`, `account`, `verification` as configured. |
+| 3 | Better Auth collections | 6 application collections only. Better Auth `user` mapped via `modelName: "users"` to avoid double-counting. `session`, `account`, `verification` as configured. Database-backed sessions persisted in `sessions` via default adapter behavior; no `storeSessionInDatabase` option. |
 | 4 | Seller application state | `sellerApplication: null` by default. Null = user has not submitted application. Not automatically 'pending' for every new user. |
 | 5 | Cart lifecycle | Draft orders within `orders` collection with `type: 'cart'` and `status: 'draft'`; one active cart per buyer. No 7th collection. |
 | 6 | Password storage | Follow Better Auth MongoDB adapter design. No duplicate `users.password` field. |
-| 7 | Private storage | `fileId` references storage system identifier. Never expose raw paths/URLs. Signed short-lived download URLs for access. |
+| 7 | Private storage | Private AWS S3 bucket; `fileId` stores the S3 object key. Never expose raw paths/URLs/keys. Short-lived presigned download URLs generated after server-side purchase/ownership verification. No public access; no upload/download in Phase 1. |
 | 8 | Payment calculation | One consistent formula: `subtotal`, `Math.floor(subtotal × 0.10)` commission, seller 90%, buyer `total = subtotal`, `paymentAmount = subtotal`. Commission is deducted from seller share, never added to the buyer total. Currency is BDT, stored internally as integer poisha. |
 | 9 | `isVerifiedPurchase` | Must default to false, not true. Verified via order lookup. |
 | 10 | Product edits re-approval | Important product edits (price, fileType) may require `status → 'pending'` then admin re-approval. |
 | 11 | Product status distinction | `status` = moderation approval (pending/approved/rejected/archived). `isActive` = visibility flag. Both must be true for public listing. |
 | 12 | Seller cannot refund | Refunds Admin-only exclusively; sellers never process refunds. |
 | 13 | Payment gateway & security | SSLCOMMERZ Hosted Payment Page selected (BDT, sandbox first, production later): Session API server-side, Success/Fail/Cancel callback URLs, IPN endpoint, Order Validation API validation of transaction ID/amount/currency/status, idempotent processing, never trust callback params, handle VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED, risk_level=1 holds digital delivery until admin verification release. |
+| 14 | Authentication & sessions | Better Auth with `@better-auth/mongo-adapter`; database-backed sessions using supported default behavior persisted in `sessions`; HttpOnly session cookie re-verified against DB on each request; string user IDs; role default `buyer` and server-controlled (`additionalFields`, `input: false`); seller only after admin approval; scrypt default; no `storeSessionInDatabase`. |
+| 15 | AI recommendations | OpenAI API called only from Express backend; `OPENAI_API_KEY` and configurable `OPENAI_MODEL` server-only env vars; key never exposed to frontend; sanitized output; no AI calls in Phase 1. |
+| 16 | File storage | Private AWS S3 bucket; no public access to paid digital files; `fileId` = S3 object key; short-lived presigned URLs only after server-side verified purchase and ownership check; no upload/download in Phase 1. |
+| 17 | Checkout | One-page checkout combining cart review, server-derived order summary, and SSLCOMMERZ payment initiation; preserves order/payment endpoints and formulas; not implemented in Phase 1. |
 
 ---
 
@@ -536,23 +573,26 @@ Client-side code must never receive server secrets. SSLCOMMERZ store credentials
 |-------|----------------------|-------------------|---------------------|----------------------|-----------------------|
 | **Product status** | `status: 'pending'` default; re-approval on edit | `status: pending/approved/rejected/archived`, default: pending | Products endpoint filters by `status: approved` AND `isActive: true` | Phase 3: product status fields, re-approval logic | `[ ]` Pending - design verified |
 | **Multi-vendor orders** | items array with sellerId per item | items array, no orders.sellerId | Order creation from cart has items with sellerId, per-item commission | Phase 4: draft orders, items structure with sellerId | `[ ]` Pending - model corrected |
-| **Better Auth collections** | 6 app + Better Auth, user mapped via modelName | 6 application + up to 3 Better Auth (user mapped), session/account/verification | Auth endpoints, JWT from cookie, Better Auth configured | Phase 2: Better Auth config with modelName | `[ ]` Pending - config verified |
+| **Better Auth collections** | 6 app + Better Auth, user mapped via modelName; DB-backed sessions in `sessions` | 6 application + Better Auth `sessions`/`accounts`/`verification` (user mapped); sessions persisted by default | Auth endpoints use Better Auth DB-backed session cookie; no stateless JWT claim | Phase 2: initial Better Auth config implemented in Phase 1 foundation | `[ ]` Pending - Phase 2 auth flows |
 | **Seller application state** | `sellerApplication: pending|approved|rejected`, null default | `sellerApplication: null` by default, then pending/approved/rejected | Seller apply/review endpoints, role update on approval | Phase 3: seller onboarding, null default important | `[ ]` Pending - null default verified |
 | **Cart lifecycle** | Draft orders within orders collection | `type: 'cart'` + `status: 'draft'`, one active cart per buyer | Cart endpoints, checkout conversion, payment flow | Phase 4: cart management, draft→normal conversion | `[ ]` Pending - lifecycle designed |
-| **Product file storage** | Private storage, signed URLs | `fileId` reference, never expose paths/URLs | Download endpoint, signed URL generation | Phase 5: private storage, fileId design, downloads | `[ ]` Pending - fileId design verified |
+| **Product file storage** | Private AWS S3 bucket, short-lived presigned URLs after ownership check | `fileId` = S3 object key, never expose paths/URLs/keys | Download endpoint, server-side presigned URL generation | Phase 3/5: private AWS S3 storage, fileId design, downloads; not Phase 1 | `[ ]` Pending - Phase 3+ implementation |
+| **Checkout flow** | One-page checkout combining cart, order summary, payment initiation | Cart lifecycle + order/payment records unchanged | Order + payment initialize endpoints used by one-page checkout; no client amounts | Phase 4: one-page checkout + SSLCOMMERZ redirect | `[ ]` Pending - Phase 4 implementation |
+| **AI provider** | OpenAI API backend-only; `OPENAI_API_KEY`/`OPENAI_MODEL` server env | No extra collection; reads orders/products/reviews for context | Recommendations endpoint calls OpenAI from backend; 503 fallback; no key client-side | Phase 5: OpenAI integration; no AI calls Phase 1 | `[ ]` Pending - Phase 5 implementation |
 | **Payment calculation** | Consistent formula across all docs | One consistent formula: subtotal, 10% commission, seller 90%; currency BDT/poisha | Payment endpoints, commission tracking, SSLCOMMERZ BDT amount conversion | Phase 4: SSLCOMMERZ payment integration, validation, risk holds, payment formula | `[ ]` Pending - formula verified |
 | **SSLCOMMERZ payments** | Hosted Payment Page, callbacks, IPN, Order Validation API, risk hold, idempotency | `tranId`, validated `providerPaymentId` (val_id), risk/hold fields, statuses including expired/unattempted | Initialize/callbacks/IPN/admin release-hold endpoints | Phase 4: Session API, callbacks, IPN, status handling, sandbox tests | `[ ]` Pending - provider selected |
 | **isVerifiedPurchase** | Must NOT default to true | Default: false, verified via order lookup | Review creation endpoint, verified purchase check | Phase 5: reviews, verification from orders | `[ ]` Pending - default false verified |
 | **Product edits re-approval** | Important edits may require re-approval | Edits may require status → pending re-approval | Product update endpoint moderation considerations | Phase 3: product moderation, re-approval on edit | `[ ]` Pending - logic documented |
 
-All `[ ]` items remain unchecked (no features marked completed). All mandatory requirements preserved. All contradictions resolved across all six documentation files (including FINAL_REPORT.md).
+All six documentation files agree on the finalized decisions: Better Auth DB-backed sessions (no unsupported `storeSessionInDatabase`), SSLCOMMERZ/BDT Hosted Payment Page, OpenAI backend-only AI, private AWS S3 storage with short-lived presigned URLs, and one-page checkout. All `[ ]` items remain unchecked (no requirement feature is marked complete). All mandatory requirements preserved. All contradictions resolved across all six documentation files (including FINAL_REPORT.md).
 
-Better Auth configuration clarified (6 application collections + mapped user via modelName + session/account/verification).
+Better Auth configuration finalized (6 application collections + mapped `users` via `modelName` + Better Auth `sessions`/`accounts`/`verification`; database-backed default sessions; role server-controlled default buyer).
 Product status design finalized (pending → approved/rejected/archived, not isApproved).
 Multi-vendor orders: items[] sellerId, no single orders.sellerId.
-Cart: draft orders within orders collection, no 7th collection.
+Cart: draft orders within orders collection, no 7th collection; checkout is one-page.
 Payment: SSLCOMMERZ Hosted Payment Page (BDT, sandbox first) with one consistent formula with integer minor units (poisha).
 Payment security: Session API server-side, Success/Fail/Cancel callback URLs, `/api/payments/ipn`, Order Validation API checks (transaction ID, amount, currency, status), idempotency, no trusted callback params, status handling for VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED, and risk_level=1 delivery hold until admin verification.
-`isVerifiedPurchase: false` default, verified via order lookup.
-Product edits may require re-approval with status → pending.
-No application code written.
+AI: OpenAI API called only from Express backend; `OPENAI_API_KEY`/`OPENAI_MODEL` server-only; no AI calls in Phase 1.
+Storage: private AWS S3 bucket; `fileId` stores S3 object key; short-lived presigned URLs only after verified purchase/ownership check; no public access.
+Checkout: one-page checkout; not implemented in Phase 1.
+Phase 1 infrastructure is implemented separately; Phase 2+ business features are not started.

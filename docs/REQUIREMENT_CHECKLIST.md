@@ -1,16 +1,18 @@
 # REQUIREMENT CHECKLIST – PixelMart
 
+> Status note: Every `[ ]` item below remains unchecked. Phase 1 infrastructure setup is not a marketplace feature; no assignment requirement is marked complete until it is genuinely implemented and tested.
+
 ## Mandatory Requirements
 
 ### Authentication & Authorization
 - [ ] Three roles: Admin, Seller, Buyer (role NOT selectable during registration; all new users default to 'buyer')
 - [ ] Better Auth with MongoDB Adapter implemented
-- [ ] JWT authentication with HttpOnly cookie (survives page reloads via re-verification on each request)
+- [ ] Better Auth database-backed session authentication with HttpOnly cookie (supported default adapter behavior, sessions persisted in `sessions`, verified against DB on each request; survives page reloads; no stateless JWT)
 - [ ] Role-Based Access Control (RBAC) for all endpoints
 - [ ] Never trust client-provided roles or user IDs (all roles/IDs verified from MongoDB database)
-- [ ] All ownership checks happen on the server (extract user from JWT, query DB, confirm, 403 if unauthorized)
-- [ ] Authentication middleware verifies JWT from cookie on every request
-- [ ] Role verification middleware checks user role from database (not from JWT payload or client claim)
+- [ ] All ownership checks happen on the server (extract user from verified Better Auth session, query DB, confirm, 403 if unauthorized)
+- [ ] Authentication middleware verifies the Better Auth session from cookie against the database on every request
+- [ ] Role verification middleware checks user role from database (not from session claims or client claim)
 
 ### Product Marketplace
 - [ ] Six primary MongoDB collections (Users, Products, Orders, Payments, Reviews, Categories)
@@ -20,7 +22,7 @@
 - [ ] Product pagination (page + limit + meta with total/totalPages)
 - [ ] Product creation by sellers only (seller must have `sellerApplication: 'approved'`; new products default `status: 'pending'`)
 - [ ] Product update by owner only
-- [ ] Digital product file storage (private storage; `fileId` reference, never expose file paths/URLs to client)
+- [ ] Digital product file storage in a private AWS S3 bucket (`fileId` holds the S3 object key; never expose file paths, object keys, or permanent/public URLs to client; short-lived presigned URLs only after server-side verified purchase/ownership check)
 - [ ] Product detail page with full information (including status, isActive, fileType, discountPrice, tags, preview images)
 - [ ] Seller applications with Pending, Approved, Rejected status (stored in `users.sellerApplication`; defaults to `null`, not automatically 'pending')
 - [ ] Never allow users to select their role during registration (role defaults to 'buyer', seller via application flow only)
@@ -77,8 +79,8 @@
 - [ ] Seller earnings: totalSales (item count), totalRevenue (sum of item.sellerEarning), totalCommission (sum of item.commission / platform share from seller's items)
 
 ### AI-Powered Product Recommendations
-- [ ] AI recommendations through Express backend
-- [ ] AI provider configuration through environment variables (OPENAI_API_KEY, etc.)
+- [ ] AI recommendations through Express backend (OpenAI API, backend-only; all AI requests made server-side)
+- [ ] AI provider configuration through server-only environment variables (`OPENAI_API_KEY`, configurable `OPENAI_MODEL`); key never exposed to frontend
 - [ ] Product context supplied to the model (category, price range, tags, order history, ratings)
 - [ ] Recommendation response format (array with id, title, price, fileType, reason)
 - [ ] Loading and error handling (503 if AI provider down, fallback to trending products)
@@ -90,7 +92,7 @@
 - [ ] Tailwind CSS styling
 - [ ] shadcn/ui component library
 - [ ] Framer Motion animations
-- [ ] Protected routes (authentication required, Better Auth JWT cookie)
+- [ ] Protected routes (authentication required, Better Auth database-backed session cookie)
 - [ ] Role-based UI (different UI for different roles: buyer, seller pending, seller approved, admin)
 - [ ] Search and filter UI components (category, price range, tags, file type, product status, isActive)
 - [ ] Pagination UI component
@@ -99,8 +101,9 @@
 - [ ] Login and registration pages (role NOT selectable in registration form)
 - [ ] User profile page
 - [ ] Dashboard pages (buyer dashboard, seller dashboard if approved, admin dashboard)
-- [ ] Cart UI (add/remove items, subtotal, total = subtotal; platform commission shown as seller-share deduction, never added to buyer total)
-- [ ] Download previously purchased digital products (authenticated, verified purchase, signed time-limited URLs)
+- [ ] Cart UI within the one-page Checkout experience (add/remove items, subtotal, total = subtotal; platform commission shown as seller-share deduction, never added to buyer total)
+- [ ] One-page Checkout combining cart review, server-derived order summary, and SSLCOMMERZ payment initiation in one page
+- [ ] Download previously purchased digital products (authenticated, verified purchase/ownership, not on delivery hold, short-lived AWS S3 presigned URLs)
 - [ ] Product status badge (pending/approved/rejected/archived) in UI
 
 ### Security Requirements
@@ -111,8 +114,8 @@
 - [ ] Helmet.js security headers
 - [ ] Rate limiting on auth and payment endpoints
 - [ ] CSP via Next.js middleware
-- [ ] HttpOnly JWT cookies (no localStorage - survives page reloads)
-- [ ] Digital product files use private storage (`fileId` reference, signed download URLs)
+- [ ] HttpOnly Better Auth session cookies (database-backed sessions; no session token in localStorage - survives page reloads)
+- [ ] Digital product files use private AWS S3 storage (`fileId` = S3 object key; no public access; short-lived presigned URLs generated server-side only after verified purchase/ownership check)
 - [ ] Digital delivery blocked while `orders.deliveryHold: true` (SSLCOMMERZ risk_level=1) until admin verification release
 - [ ] Do not implement email verification (explicitly excluded per requirements)
 - [ ] Do not implement forgot password (explicitly excluded per requirements)
@@ -135,7 +138,7 @@
 ## Challenge Requirements
 
 ### Authentication Challenges
-- [ ] Authentication survives page reloads (JWT in HttpOnly cookie, re-verified on each request against DB)
+- [ ] Authentication survives page reloads (Better Auth database-backed session referenced by HttpOnly cookie, verified against DB on each request)
 - [ ] Role middleware works across all routes (verified from DB, not client-provided)
 - [ ] Never trust client-provided roles (always from database)
 - [ ] Blocked-user enforcement (isBlocked check prevents access for blocked accounts)
@@ -191,12 +194,12 @@
 
 ### Security Challenges
 - [ ] Ownership checks prevent unauthorized actions (403 for unauthorized, not 404 to hide existence)
-- [ ] XSS prevention (no JWT in localStorage, HttpOnly cookie only)
+- [ ] XSS prevention (no session token in localStorage, HttpOnly cookie only)
 - [ ] CSRF protection (HttpOnly cookies + SameSite attribute, CORS config)
 - [ ] No email verification or forgot password implemented (as explicitly required - excluded)
 - [ ] API secrets not exposed in frontend code or environment (never in client bundle, never in .git)
 - [ ] Blocked user cannot access any API endpoint (401 with "Account blocked" message)
-- [ ] Role impersonation prevented (role verified from DB on every request, not from JWT claim alone)
+- [ ] Role impersonation prevented (role verified from DB on every request, not from session claims alone)
 - [ ] Seller cannot process refunds (admin-only)
 - [ ] Product status moderation: admin approves/rejects/archives products
 
@@ -212,7 +215,7 @@
 - [ ] Multi-language support (i18n)
 - [ ] Product variants (size, color, etc. - beyond digital product scope)
 - [ ] Bulk discount functionality
-- [ ] Vercel Blob public + private storage features
+- [ ] Private AWS S3 digital product storage enhancements (multipart uploads, lifecycle policies, signed URL audit logging)
 - [ ] AI image generation for product thumbnails
 - [ ] Webhook retry mechanism for payment provider
 - [ ] API versioning (v1 current, v2 possible future)

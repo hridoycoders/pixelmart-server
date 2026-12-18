@@ -65,8 +65,18 @@ const client = new MongoClient(process.env.MONGODB_URI);
 const db = client.db();
 
 export const auth = betterAuth({
-  // Model names live in each top-level block — NOT inside mongodbAdapter()
-  user:    { modelName: "users" },
+  secret: process.env.BETTER_AUTH_SECRET,
+  baseURL: process.env.BETTER_AUTH_URL,
+  // Model names and server-controlled user fields are top-level Better Auth blocks — NOT mongodbAdapter() options
+  user: {
+    modelName: "users",
+    additionalFields: {
+      // Server-controlled: clients cannot submit role/application/block fields during signup
+      role: { type: "string", required: false, defaultValue: "buyer", input: false },
+      sellerApplication: { type: "string", required: false, defaultValue: null, input: false },
+      isBlocked: { type: "boolean", required: false, defaultValue: false, input: false },
+    },
+  },
   session: { modelName: "sessions" },
   account: { modelName: "accounts" },
   emailAndPassword: {
@@ -82,11 +92,12 @@ export const auth = betterAuth({
 - Import: `mongodbAdapter` from `@better-auth/mongo-adapter`.
 - `user.modelName`, `session.modelName`, `account.modelName` are **top-level Better Auth options**, not `mongodbAdapter()` options.
 - **No `storeSessionInDatabase` option** is used — it is not a supported adapter option.
+- **Sessions:** Better Auth's supported default behavior stores database-backed sessions in the `sessions` collection and references the session from an HttpOnly cookie; session tokens are verified against the database on each request.
 - **Password hashing:** Better Auth uses **scrypt** by default (OWASP-recommended when Argon2id is unavailable). It does **not** use bcrypt by default.
 - **Password storage:** the credential password is stored in the Better Auth **`account`** collection with `providerId: "credential"`. It is **not** stored in a `users.password` field and **not** stored in `accessToken`.
-- **Role / seller-application fields** are application-managed (see below). They are written server-side only; a client cannot set `role` during signup, and every new user defaults to `role: "buyer"`.
+- **Role / seller-application fields** are server-controlled via Better Auth `additionalFields` with `input: false` (see below). They are written server-side only; a client cannot set `role` during signup, and every new user defaults to `role: "buyer"`.
 
-**Resulting MongoDB collections:** six application collections (`users`, `products`, `orders`, `payments`, `reviews`, `categories`) plus Better Auth persistence collections `sessions`, `accounts`, and `verification` (verification only used if email verification is ever enabled). The `user` collection is mapped onto the application `users` collection via `user.modelName: "users"`.
+**Resulting MongoDB collections:** six application collections (`users`, `products`, `orders`, `payments`, `reviews`, `categories`) plus Better Auth persistence collections `sessions`, `accounts`, and `verification` (verification only used if email verification is ever enabled). The `user` collection is mapped onto the application `users` collection via `user.modelName: "users"`. Database-backed sessions are the finalized default behavior (persisted in `sessions`); no unsupported session-storage option is configured.
 
 ### User Document Example
 
@@ -308,7 +319,7 @@ db.orders.createIndex(
 | State | type | status | isActiveCart | Description |
 |-------|------|--------|--------------|-------------|
 | Active Cart | `cart` | `draft` | `true` | One per buyer; add/remove items |
-| Checkout | — | — | — | Cart converts to separate order |
+| Checkout (one-page) | — | — | — | Single checkout page combines cart review, server-derived order summary, and payment initiation; cart converts to separate order |
 | After Checkout | `normal` | `pending` | `false` | Old cart deleted/deactivated |
 
 ### Cart Total Rule
@@ -470,12 +481,19 @@ users: [
     sellerApplicationReviewedBy: string, // Admin's Better Auth user ID
     sellerApplicationReviewedAt: Date,
     sellerApplicationRejectionReason: string,
+    // Seller onboarding contact/store details (own user/admin only; never public responses)
+    sellerContactInfo: {
+      storeName: string,
+      description: string,
+      contactPhone: string,
+      taxId: string // optional
+    } | null,
+    // Bank payout information is managed separately via payment processor and not stored here
     isBlocked: boolean, // default: false
     blockedAt: Date,
     blockedReason: string,
     profileImage: string (URL) | null,
-    // Seller contact info — NOT stored in public responses; managed separately
-    // Bank payout information — NOT in this schema; managed via payment processor
+    favorites: [ObjectId], // Wishlist product references within users (no 7th collection)
     createdAt: Date,
     updatedAt: Date,
     lastLoginAt: Date
@@ -500,12 +518,12 @@ products: [
     shortDescription: string,
     // Full description
     fullDescription: string,
-    // Thumbnail image identifier
+    // Thumbnail image identifier (private AWS S3 object key, NOT raw URL)
     thumbnailImageId: string, // Storage identifier (NOT raw URL)
-    // Multiple preview images
+    // Multiple preview images (private AWS S3 object keys)
     previewImageIds: [string], // Array of storage identifiers
     // File metadata
-    fileId: string, // Storage system identifier (NOT raw path/URL)
+    fileId: string, // Private AWS S3 object key (NOT raw path/URL); presigned URL generated only after verified purchase/ownership check
     fileOriginalName: string,
     fileSize: number, // Size in bytes
     fileType: enum ['pdf', 'mp3', 'mp4', 'zip', 'docx', 'other'],
@@ -689,21 +707,25 @@ categories: [
 - [x] Verified SSLCOMMERZ payment attempt changes order to `status: "paid"`, `paymentVerified: true`; validated `risk_level=1` sets `deliveryHold: true` until admin release
 - [x] Currency fixed to BDT; amounts stored as integer poisha, no USD assumption; decimal BDT conversion at SSLCOMMERZ boundary is exact
 - [x] Payment status supports `pending`, `verified`, `failed`, `cancelled`, `expired`, `unattempted`, `refunded`
-- [x] No unsupported Better Auth configuration present
-- [x] No contradictory field types, enums or lifecycle descriptions remain
+- [x] Better Auth uses finalized DB-backed default sessions in `sessions`; no unsupported `storeSessionInDatabase` option; string user IDs preserved; role uses server-controlled `additionalFields` (`input: false`, default `buyer`)
+- [x] AI provider finalized as OpenAI API (backend-only; `OPENAI_API_KEY`/`OPENAI_MODEL` server env; no AI calls Phase 1)
+- [x] Storage finalized as private AWS S3 bucket; `fileId` = S3 object key; short-lived presigned URLs only after server-side verified purchase/ownership check; no public access; no upload/download Phase 1
+- [x] Checkout finalized as one-page checkout; cart, server-derived order summary, and payment initiation in one checkout experience; order/payment formula and collections unchanged
+- [x] `sellerContactInfo` and `favorites` (wishlist within users, no 7th collection) documented consistently with API/roadmap
+- [x] No contradictory field types, enums, numbering or lifecycle descriptions remain
 
-### Unresolved Provider Choices (Explicitly Marked as Pending)
+### Finalized Architecture Decisions (No Pending Provider Choices)
 
-1. **Better Auth session storage**: Configuration choice (not using unsupported `storeSessionInDatabase`)
-2. **AI provider**: OpenAI, Anthropic, or other — configured via environment variables
-3. **Storage provider**: Vercel Blob, AWS S3, or self-hosted — affects `fileId` format
-4. **Checkout flow**: One-page vs multi-step — UI/UX decision
-5. **SSLCOMMERZ live production enablement**: Sandbox store credentials are used during development; production/live credentials and live endpoint switch occur later via server environment variables (provider is finalized as SSLCOMMERZ)
+1. **Authentication**: Better Auth with MongoDB adapter (`mongodbAdapter(db)`), database-backed sessions using supported default behavior in `sessions`, HttpOnly cookie verified from DB per request, string user IDs, scrypt default, server-controlled `role` default `buyer` (seller only after admin approval).
+2. **Payment**: SSLCOMMERZ Hosted Payment Page, BDT stored internally as integer poisha, sandbox first and production later, server-side IPN/Order Validation API verification only, idempotent status handling and `risk_level = 1` delivery hold.
+3. **AI provider**: OpenAI API, backend-only (Express), `OPENAI_API_KEY` server-only and `OPENAI_MODEL` configurable; API key never exposed to frontend; no AI calls during Phase 1.
+4. **Storage provider**: Private AWS S3 bucket (no public access), paid files referenced by S3 object key in `fileId`, short-lived presigned URLs only after server-side verified purchase/ownership check; no file upload/download during Phase 1.
+5. **Checkout flow**: One-page checkout (cart review, server-derived order summary, payment initiation in one experience); Phase 4 implementation; not part of Phase 1.
 
 ### Confirmation Statements
 
-- ✅ This document was updated as part of the SSLCOMMERZ payment decision update (see the repository history)
-- ✅ No application code was written at any point
+- ✅ This document was audited and updated for the finalized architecture decisions (see repository history)
+- ✅ Phase 1 infrastructure was implemented separately; no Phase 2+ business features were implemented
 - ✅ All six application collection schemas complete with full fields, defaults, enums, references and indexes
 - ✅ All user references use string IDs (Better Auth user ID consistent throughout)
 - ✅ One payment formula everywhere: `total = subtotal`, `paymentAmount = subtotal`, `platformCommission = Math.floor(subtotal × 0.10)`, `sellerNetEarning = subtotal - platformCommission`; currency fixed BDT stored as integer poisha
@@ -712,7 +734,7 @@ categories: [
 - ✅ Review verification query is valid MongoDB syntax (`paymentVerified` and `status` at order level; `items.$elemMatch` for `productId`)
 - ✅ Review moderation uses `moderationStatus` only; no boolean moderation field
 - ✅ Payment schema/indexes cover SSLCOMMERZ `tranId`, validated `providerPaymentId`/`val_id`, provider statuses, risk hold, and statuses `expired`/`unattempted`
-- ✅ Better Auth configuration verified against official documentation (scrypt default; top-level `modelName`; no `storeSessionInDatabase`)
+- ✅ Better Auth configuration uses only supported top-level options; default DB-backed sessions; role server-controlled via `additionalFields` with `input: false`
 - ✅ No contradictory field types, enums, numbering or lifecycle descriptions remain
 
-`DATABASE_SCHEMA.md` is consistent with the other five documentation files and ready for architecture review. No application code has been written.
+`DATABASE_SCHEMA.md` is consistent with the other five documentation files. Phase 1 infrastructure exists; no marketplace business features have been implemented.

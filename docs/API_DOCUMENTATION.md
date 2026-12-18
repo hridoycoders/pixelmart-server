@@ -5,7 +5,7 @@ RESTful API built with Express.js, grouped by module. All endpoints follow consi
 
 **Base URL**: `https://api.pixelmart.com` (or `http://localhost:5000` in development). Every endpoint path is prefixed with `/api/`.
 
-**Authentication**: JWT via HttpOnly cookie. Better Auth middleware attaches `req.user` to authenticated requests.
+**Authentication**: Better Auth database-backed session referenced by an HttpOnly cookie (default `@better-auth/mongo-adapter` behavior; sessions persisted in `sessions`; no `storeSessionInDatabase` option). Better Auth middleware verifies the session against the database and attaches `req.user` to authenticated requests.
 
 **Conventions**:
 - All endpoints use the `/api/` prefix.
@@ -90,7 +90,7 @@ RESTful API built with Express.js, grouped by module. All endpoints follow consi
   }
 }
 ```
-**Note**: Sets HttpOnly cookie with JWT token
+**Note**: Sets HttpOnly Better Auth session cookie (database-backed session in `sessions` collection)
 
 ### 3. POST /api/auth/logout
 **Description**: Logout user and clear authentication cookie
@@ -108,7 +108,7 @@ RESTful API built with Express.js, grouped by module. All endpoints follow consi
 
 ### 4. GET /api/auth/me
 **Description**: Get current authenticated user profile
-**Auth**: Requires authentication (JWT cookie)
+**Auth**: Requires authentication (Better Auth session cookie)
 **Method**: GET
 **Response (200)**:
 ```json
@@ -283,9 +283,9 @@ Products use status: `pending` → `approved` → can be set to `rejected` or `a
 }
 ```
 **Form Fields**:
-- `file`: digital product file (uploaded to private storage; server stores `fileId`, `fileOriginalName`, and `fileSize` metadata — never expose raw path/URL)
-- `thumbnailImage`: optional thumbnail upload (server stores `thumbnailImageId`)
-- `previewImages`: optional multiple preview image uploads (server stores `previewImageIds`)
+- `file`: digital product file (uploaded to private AWS S3 bucket; server stores the S3 object key in `fileId`, plus `fileOriginalName` and `fileSize` metadata — never expose raw path/URL/object key publicly; not implemented in Phase 1)
+- `thumbnailImage`: optional thumbnail upload (server stores private AWS S3 object key in `thumbnailImageId`)
+- `previewImages`: optional multiple preview image uploads (server stores `previewImageIds` S3 object keys)
 
 **Server-Managed Fields**: `sellerId` (from authenticated session), `status` (default `'pending'`), `isActive` (default `true`), `downloadCount` (default `0`), and moderation fields are never accepted from the client.
 
@@ -331,6 +331,13 @@ Products use status: `pending` → `approved` → can be set to `rejected` or `a
 ### Multi-vendor Order Items (Mandatory Fix)
 
 **Every order item** contains its own seller reference. No single `orders.sellerId`.
+
+### Checkout Flow (One-Page Checkout — Final)
+
+- Checkout is one page combining **cart review/edit, server-derived order summary, and payment initiation** in a single experience. There is no multi-step checkout wizard.
+- The page uses these backend endpoints in sequence: cart endpoints (`POST/GET/DELETE /api/cart`) → `POST /api/orders` (creates pending order from active cart) → `POST /api/payments/initialize` (SSLCOMMERZ Hosted Payment Page `paymentUrl`) → browser redirect.
+- Order summary is server-derived from product price snapshots in BDT poisha (`subtotal`, `total = subtotal`, `platformCommission = Math.floor(subtotal × 0.10)` shown only as seller-share deduction where displayed; never added to buyer total). Client-supplied amounts, commission, currency, or payment status are ignored/rejected.
+- Checkout UI is **Phase 4**; not implemented in Phase 1.
 
 #### 12. POST /api/cart
 **Description**: Add item to buyer's cart
@@ -564,7 +571,7 @@ SSLCOMMERZ redirects the buyer's browser to these server endpoints after checkou
 
 ### 20. POST /api/payments/ipn
 **Description**: SSLCOMMERZ Instant Payment Notification (IPN) endpoint (`ipn_url`), called server-to-server by SSLCOMMERZ. Canonical payment status processing with Order Validation API verification and idempotency. This endpoint is provider-originated, not a client endpoint; client requests cannot mark payments verified and no generic request-body `signature` field is trusted.
-**Auth**: Public provider-to-server POST; payload is untrusted input and must pass server-side mapping and Order Validation API checks. No session/JWT cookie required (IPN has no customer session).
+**Auth**: Public provider-to-server POST; payload is untrusted input and must pass server-side mapping and Order Validation API checks. No session cookie required (IPN has no customer session).
 **Method**: POST (`application/x-www-form-urlencoded`)
 **Request Body (SSLCOMMERZ IPN fields)**: `status` (`VALID`, `FAILED`, `CANCELLED`, `EXPIRED`, `UNATTEMPTED`), `tran_id`, `val_id`, `amount`, `currency`, `currency_type`, `bank_tran_id`, `risk_level`, `risk_title`, `verify_sign`, `verify_key`, and related transaction fields. Never trust these fields alone; `risk_level` decisions use the validated Order Validation API response.
 
@@ -782,9 +789,9 @@ SSLCOMMERZ redirects the buyer's browser to these server endpoints after checkou
   }
 }
 ```
-**AI Provider Configuration**: Through environment variables (OPENAI_API_KEY, etc.)
+**AI Provider Configuration**: OpenAI API called only from the Express backend through server-only environment variables `OPENAI_API_KEY` and `OPENAI_MODEL` (model configurable); API key never exposed to frontend; no AI calls during Phase 1.
 **Product Context**: Category, price range, tags, recent order history, review ratings
-**Error (503)**: AI provider unavailable - fallback to trending products
+**Error (503)**: OpenAI API unavailable - fallback to trending products
 
 ---
 
@@ -878,6 +885,7 @@ SSLCOMMERZ redirects the buyer's browser to these server endpoints after checkou
 
 | Endpoint | Public | Buyer | Seller (approved) | Admin |
 |----------|--------|-------|-------------------|-------|
+| `/api/health` | ✓ | ✓ | ✓ | ✓ |
 | `/api/auth/signup` | ✓ | — | — | — |
 | `/api/auth/login` | ✓ | — | — | — |
 | `/api/auth/logout` | ✗ | ✓ | ✓ | ✓ |
@@ -940,7 +948,7 @@ Every error uses `{ "success": false, "error": "...", "code": "ERR_..." }` with 
 | 422 | `ERR_UNPROCESSABLE` | Zod/business-rule validation failure |
 | 429 | `ERR_RATE_LIMIT` | Rate limit exceeded (auth/payment endpoints) |
 | 500 | `ERR_INTERNAL` | Unexpected server error (generic message; no stack trace to production users) |
-| 503 | `ERR_SERVICE_UNAVAILABLE` / `ERR_PAYMENT_GATEWAY_UNAVAILABLE` | AI provider unavailable (fallback to trending products), SSLCOMMERZ Session API unavailable/failed, maintenance |
+| 503 | `ERR_SERVICE_UNAVAILABLE` / `ERR_PAYMENT_GATEWAY_UNAVAILABLE` | OpenAI API unavailable (fallback to trending products), SSLCOMMERZ Session API unavailable/failed, maintenance |
 
 ---
 
@@ -984,15 +992,16 @@ Every error uses `{ "success": false, "error": "...", "code": "ERR_..." }` with 
 - **Important**: `moderationStatus` is the only review moderation field. Public product review listings show approved reviews only.
 
 ### 39. Downloads Module (Buyer)
+- **File storage**: private AWS S3 bucket (no public access); `fileId` stores the S3 object key and is never exposed publicly. Short-lived AWS S3 presigned URLs are generated server-side only after verified purchase and ownership checks. File upload/download are not implemented in Phase 1.
 - **GET /api/downloads/history**: Buyer's purchase/download history with pagination (`page`, `limit`).
   - Lists the authenticated buyer's orders with verified purchases (`paymentVerified: true`, `status: 'paid'`, and not `deliveryHold: true`)
-  - Includes signed, time-limited download URLs (or download references) for previously purchased products
-  - Never exposes raw `fileId`, storage keys, or permanent URLs
+  - Includes short-lived presigned download URLs (or download references) for previously purchased products; no public links
+  - Never exposes raw `fileId` (S3 object key), storage keys, credentials, or permanent URLs
 - **GET /api/downloads/:productId**: Download access for a purchased digital product
   - **Auth**: Requires authentication, role: `buyer`; ownership/enforcement check on server
   - Verifies a paid order exists for the authenticated buyer: `buyerId === req.user.id`, `paymentVerified: true`, `status: 'paid'`, `deliveryHold !== true`, and `items.$elemMatch: { productId }`; product must also be `status: 'approved'`
-  - Risk hold: if `orders.deliveryHold: true` (validated SSLCOMMERZ `risk_level = 1` pending admin verification), return 403 and do not generate a download URL until `POST /api/admin/orders/:id/release-hold` clears it
-  - Returns a signed, time-limited download URL (or streams the file) after all checks pass
+  - Risk hold: if `orders.deliveryHold: true` (validated SSLCOMMERZ `risk_level = 1` pending admin verification), return 403 and do not generate a presigned URL until `POST /api/admin/orders/:id/release-hold` clears it
+  - Returns a short-lived AWS S3 presigned download URL after all checks pass (no public bucket access)
   - **Error (403)**: No verified purchase / ownership check failed / delivery on risk hold
   - **Error (404)**: Product not found
 
@@ -1003,25 +1012,46 @@ Every error uses `{ "success": false, "error": "...", "code": "ERR_..." }` with 
 
 ---
 
+### 41. GET /api/health
+**Description**: Basic infrastructure health check (implemented in Phase 1)
+**Auth**: Public
+**Method**: GET
+**Response (200)**:
+```json
+{
+  "success": true,
+  "data": {
+    "status": "ok",
+    "database": "connected|disconnected|not_configured"
+  }
+}
+```
+**Note**: `database` truthfully reports MongoDB connection state (`not_configured` if `MONGODB_URI` is absent, `disconnected` if connection failed, `connected` after successful connection). The server does not claim a database connection when credentials are unavailable.
+
+---
+
 ## Cross-document Consistency Verification
 
 | Verification Point | Status |
 |-------------------|--------|
 | Product status: pending default, not approved; public listing requires `status: 'approved'` AND `isActive: true` | ✓ Consistent |
 | Multi-vendor orders: `items[].sellerId` only, no `orders.sellerId` | ✓ Consistent |
-| Better Auth: 6 application collections + `users` mapped via top-level `modelName`; scrypt default | ✓ Consistent |
+| Better Auth: 6 application collections + `users` mapped via top-level `modelName`; DB-backed default sessions in `sessions` via `mongodbAdapter(db)`; no `storeSessionInDatabase`; HttpOnly cookie verified per request; string user IDs; scrypt default; server-controlled `additionalFields` role default `buyer` (`input: false`) | ✓ Consistent |
 | Seller application: `null` default, then pending/approved/rejected; role change admin-only | ✓ Consistent |
 | Cart: `type: 'cart'` + `status: 'draft'` within orders collection; total = subtotal; commission at checkout | ✓ Consistent |
+| Checkout: one-page checkout combining cart review, server-derived order summary, and payment initiation; no multi-step flow; Phase 4 implementation | ✓ Consistent |
 | Payment formula: `subtotal`, `platformCommission = Math.floor(subtotal × 0.10)`, `sellerNetEarning = subtotal − platformCommission`, `total = subtotal`, `paymentAmount = total`; currency BDT stored as integer poisha | ✓ Consistent |
 | Commission allocation: largest-remainder with deterministic tie-breaker; per-item allocations reconcile with order commission | ✓ Consistent |
 | SSLCOMMERZ payments: Hosted Payment Page via Session API (sandbox first), Success/Fail/Cancel callback URLs (untrusted), `/api/payments/ipn`, Order Validation API status/ID/amount/currency validation, idempotent processing, statuses VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED, risk_level=1 delivery hold until admin release, no duplicate earnings/commission | ✓ Consistent |
 | Refunds: admin-only | ✓ Consistent |
 | Reviews: `moderationStatus` enum only; `isVerifiedPurchase: false` default verified via paid order lookup; public approved only | ✓ Consistent |
 | Product edits may require re-approval status → pending | ✓ Consistent |
+| AI: OpenAI API called only from Express backend; `OPENAI_API_KEY`/`OPENAI_MODEL` server-only; no key in client; no AI calls in Phase 1 | ✓ Consistent |
+| Storage: private AWS S3 bucket; `fileId` = S3 object key; short-lived presigned URLs only after server-side verified purchase/ownership check; no public access; no upload/download in Phase 1 | ✓ Consistent |
 | Download endpoints require verified purchase ownership and no delivery hold | ✓ Consistent |
 | All endpoints use `/api/` prefix | ✓ Consistent |
-| No application code written | ✓ Confirmed |
+| Phase 1 infrastructure implemented; Phase 2+ business features not yet implemented | ✓ Confirmed |
 | All mandatory requirements preserved | ✓ Confirmed |
-| All `[ ]` items remain unchecked (planning only) | ✓ Confirmed |
+| All `[ ]` requirement checklist items remain unchecked (no requirement feature marked complete) | ✓ Confirmed |
 
 ---

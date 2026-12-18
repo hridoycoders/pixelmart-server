@@ -3,6 +3,16 @@
 ## Overview
 Structured development phases covering every mandatory requirement, separated into frontend, backend, database, testing, and deployment categories. Explicit milestones for Buyer, Seller, and Admin dashboards.
 
+## Final Architecture Decisions (Approved)
+
+| Area | Final Decision |
+|------|----------------|
+| Authentication | Better Auth + `@better-auth/mongo-adapter`; database-backed sessions using supported default behavior (`sessions` collection), HttpOnly cookie verified against DB per request; string user IDs; roles buyer/seller/admin, default buyer, role server-controlled; seller only after admin approval; scrypt default; no `storeSessionInDatabase` |
+| Payment | SSLCOMMERZ Hosted Payment Page, BDT stored as integer poisha, sandbox first / production later; server-side Session API, Success/Fail/Cancel callbacks, IPN + Order Validation API; idempotent; risk_level=1 delivery hold until admin release |
+| AI | OpenAI API, backend-only (Express); `OPENAI_API_KEY` server-only, `OPENAI_MODEL` configurable; key never exposed to frontend; no AI calls in Phase 1 |
+| File Storage | Private AWS S3 bucket; paid files never public; `fileId` = S3 object key; short-lived presigned URLs only after server-side purchase/ownership verification; no upload/download in Phase 1 |
+| Checkout | One-page Checkout combining cart review, server-derived order summary, and payment initiation; preserves order/payment endpoints and formula; not implemented in Phase 1 |
+
 ---
 
 ## Phase 1: Project Setup & Infrastructure (Weeks 1-2)
@@ -22,12 +32,12 @@ Structured development phases covering every mandatory requirement, separated in
 - [ ] Initialize Node.js project with ES Modules
 - [ ] Install and configure Express.js
 - [ ] Set up MongoDB connection with Mongoose
-- [ ] Install and configure Better Auth with MongoDB adapter
-- [ ] Configure JWT authentication with HttpOnly cookies
-- [ ] Set up three user roles: Admin, Seller, Buyer (role NOT selectable during registration)
+- [ ] Install and configure Better Auth with MongoDB adapter (`mongodbAdapter(db)`, database-backed default sessions in `sessions`; no `storeSessionInDatabase`)
+- [ ] Configure Better Auth database-backed session authentication with HttpOnly cookies (supported default behavior; verified against DB per request)
+- [ ] Set up three user roles: Admin, Seller, Buyer (role NOT selectable during registration; server-controlled `additionalFields` default `'buyer'`, `input: false`)
 - [ ] Set up folder structure (routes, models, middleware, services)
 - [ ] Install Zod for request validation
-- [ ] Configure environment variables (.env.example with placeholders for `SSLCOMMERZ_ENV`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SERVER_PUBLIC_URL`; no secrets committed)
+- [ ] Configure environment variables (`.env.example` placeholders for Better Auth/MongoDB, `SSLCOMMERZ_ENV`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `AWS_REGION`, `AWS_S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `SERVER_PUBLIC_URL`; no secrets committed)
 
 ### Database Tasks
 - [ ] Define 6 Mongoose models (users, products, orders, payments, reviews, categories)
@@ -56,15 +66,15 @@ Structured development phases covering every mandatory requirement, separated in
 
 ### Frontend Tasks
 - [ ] Implement login/logout page components
-- [ ] Create protected route wrapper (uses JWT cookie, Better Auth middleware)
+- [ ] Create protected route wrapper (uses Better Auth session cookie, verified against DB via Better Auth middleware)
 - [ ] Implement role-based navigation hiding/showing (different UI for buyer/seller/admin)
-- [ ] Create user profile page (read-only from JWT, no role selection)
+- [ ] Create user profile page (read-only from verified session/DB, no role selection)
 - [ ] Set up session persistence across page reloads (cookie re-verified on each request)
 - [ ] Implement blocked-user enforcement UI (if blocked, show account message)
 
 ### Backend Tasks
 - [ ] Implement Better Auth configuration with `@better-auth/mongo-adapter` and top-level `modelName` mappings (`users`, `sessions`, `accounts`)
-- [ ] Implement JWT signup/login/logout endpoints
+- [ ] Implement Better Auth signup/login/logout endpoints with database-backed sessions and HttpOnly cookies (no client-supplied role)
 - [ ] Implement `/api/auth/me` endpoint (returns user from DB, includes sellerApplication status)
 - [ ] Create role verification middleware (checks DB role, never client-provided)
 - [ ] Implement blocked-user enforcement middleware (check `users.isBlocked`)
@@ -74,13 +84,13 @@ Structured development phases covering every mandatory requirement, separated in
 ### Database Tasks
 - [ ] Better Auth schema migrated to MongoDB with top-level `modelName` mappings (`users`, `sessions`, `accounts`)
 - [ ] Test session persistence across page reloads
-- [ ] Test role verification from database (not from JWT payload alone, but DB query)
+- [ ] Test role verification from database (not from cookie/session claims alone, but DB query)
 - [ ] Test blocked-user enforcement on all routes
 - [ ] Verify sellerApplication defaults to null for new users (not automatically 'pending')
 
 ### Testing Milestones
 - [ ] Signup flow end-to-end test (no role field accepted, defaults to buyer)
-- [ ] Login sets HttpOnly cookie, survives page reload
+- [ ] Login sets HttpOnly Better Auth session cookie, survives page reload (DB-backed session)
 - [ ] `/api/me` returns authenticated user with correct role from DB
 - [ ] Role middleware blocks unauthorized access (seller can't access buyer-only endpoints)
 - [ ] Page reload survives auth check (cookie re-verified against DB)
@@ -143,7 +153,7 @@ Structured development phases covering every mandatory requirement, separated in
 ### Deployment Milestones
 - [ ] Product catalog functional in dev environment
 - [ ] Seller application flow works end-to-end
-- [ ] Private file storage reference implemented (fileId, not raw path/URL)
+- [ ] Private AWS S3 storage reference implemented (`fileId` = S3 object key, private bucket, short-lived presigned URLs only after verified purchase/ownership; no public access; no upload/download in Phase 1)
 - [ ] Product status defaults and moderation flow verified
 
 ---
@@ -152,17 +162,18 @@ Structured development phases covering every mandatory requirement, separated in
 **Goal**: Implement purchase flow, cart management, and payment integration with multi-vendor order items.
 
 ### Frontend Tasks
-- [ ] Cart management UI (add/remove items, quantity adjustments)
-- [ ] Cart page with subtotal, `total = subtotal`, and platform commission shown as seller-share deduction (10%; never added to buyer total; amounts formatted as BDT from integer poisha)
-- [ ] Purchase flow: "Buy Now" button on product detail
-- [ ] SSLCOMMERZ Hosted Payment Page redirect: initialize payment via backend, redirect browser to `paymentUrl` (`GatewayPageURL`); no embedded Easy Checkout JS
+- [ ] One-page Checkout experience combining cart review/edit, server-derived order summary, and payment initiation in one page (no multi-step checkout)
+- [ ] Cart management UI within the one-page checkout/product flow (add/remove items, quantity adjustments)
+- [ ] Order summary displays subtotal, `total = subtotal`, and platform commission only as seller-share deduction (10%; never added to buyer total; amounts formatted as BDT from integer poisha)
+- [ ] Purchase entry: "Buy Now" adds product to cart and opens one-page checkout
+- [ ] SSLCOMMERZ Hosted Payment Page redirect from checkout: initialize payment via backend, redirect browser to `paymentUrl` (`GatewayPageURL`); no embedded Easy Checkout JS
 - [ ] Checkout result pages for Success/Fail/Cancel callback redirects that query `GET /api/payments/:orderId` for canonical status (never trust URL/form callback params as confirmation)
 - [ ] Show pending/failed/cancelled/expired/unattempted states with retry option; show risk-verification hold message and block download UI when `deliveryHold: true`
 - [ ] Order confirmation page
 - [ ] User's order history page (buyer dashboard)
 - [ ] Order detail page with status indicator
 - [ ] Spinner/loading during purchase processing
-- [ ] Download link access for purchased digital products (only when paid/verified and not on delivery hold)
+- [ ] Download link access for purchased digital products (only when paid/verified and not on delivery hold; short-lived AWS S3 presigned URLs)
 
 ### Backend Tasks
 - [ ] Implement Cart Mongoose structure (within request flow, not separate collection; `orders` collection with `type: 'cart'` and `status: 'draft'`)
@@ -235,13 +246,13 @@ Structured development phases covering every mandatory requirement, separated in
 - [ ] Implement Reviews Mongoose model (all schema fields + `moderationStatus`, `moderationReason`)
 - [ ] Create review submission endpoint (`POST /api/reviews`)
 - [ ] Implement uniqueness constraint (one review per user per product - unique compound index)
-- [ ] Build recommendation engine Express middleware:
+- [ ] Build OpenAI recommendation engine Express middleware (backend-only OpenAI API calls; server-only `OPENAI_API_KEY` and configurable `OPENAI_MODEL`; API key never exposed to frontend):
   - Uses product metadata (category, price range, tags)
   - Uses review data (high-rated products)
   - Uses order history (similar buyers bought similar products)
 - [ ] Implement `/api/products/recommendations` endpoint
 - [ ] Implement review moderation endpoints (`GET /api/admin/reviews`, `POST /api/admin/reviews/:reviewId/moderate` with `moderationStatus: 'approved'|'rejected'` and optional `moderationReason`)
-- [ ] Implement AI provider configuration through environment variables
+- [ ] Implement OpenAI provider configuration through server environment variables (`OPENAI_API_KEY`, `OPENAI_MODEL`); no AI calls in Phase 1
 
 ### Database Tasks
 - [ ] Add `moderationStatus: enum ['pending', 'approved', 'rejected']` default `'pending'` and `moderationReason: string` to reviews model (no boolean moderation field)
@@ -390,11 +401,11 @@ Structured development phases covering every mandatory requirement, separated in
 
 | Phase | Go Criteria |
 |-------|-------------|
-| Phase 1 | Next.js + Tailwind working; Better Auth signup/login with cookie (scrypt default, top-level `modelName` mappings, 6 app collections); 6 Mongoose schemas in MongoDB; product status default `'pending'` |
+| Phase 1 | Next.js + Tailwind working; Phase 1 infrastructure (server health check, Better Auth foundation config with `mongodbAdapter(db)`, top-level `modelName` mappings and DB-backed default sessions; `.env.example` without secrets); MongoDB connection verified only when valid credentials are available; 6 Mongoose schemas/collections remain Phase 1+ database work (not yet created in Phase 1 scaffold) |
 | Phase 2 | Auth survives page reloads, role verification from DB (not client), blocked-user enforcement, seller application flow, `sellerApplication: null` default (not `'pending'`) |
 | Phase 3 | Product listing with search/filter/sort/paginate, `status` and `isActive` filtering, product creation defaults to `status: 'pending'`, seller application null default verified, re-approval on important product edits |
-| Phase 4 | Cart (`type: 'cart'`, `status: 'draft'`) total = subtotal and `platformCommission: 0` until checkout; order creation creates items array (price snapshots, sellerId per item, largest-remainder commission/sellerEarning allocations); SSLCOMMERZ Hosted Payment Page Session API (sandbox first, BDT), Success/Fail/Cancel callback URLs (untrusted), IPN endpoint with Order Validation API validation of `tran_id`/amount/currency/status and idempotent processing; statuses VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED handled; `paymentAmount = total = subtotal`; commission recorded once; risk_level=1 delivery hold until admin release; download after verified purchase and no hold; multi-vendor items handled; admin-only refunds |
-| Phase 5 | Reviews require verified purchase (paid + paymentVerified order with matching product item), duplicate prevention, `moderationStatus` moderation (public approved only), recommendations return products, `isVerifiedPurchase` defaults to false and is computed at read time, wishlist/favorites works |
+| Phase 4 | Cart (`type: 'cart'`, `status: 'draft'`) total = subtotal and `platformCommission: 0` until checkout; one-page Checkout combines cart review, server-derived order summary, and SSLCOMMERZ payment initiation; order creation creates items array (price snapshots, sellerId per item, largest-remainder commission/sellerEarning allocations); SSLCOMMERZ Hosted Payment Page Session API (sandbox first, BDT), Success/Fail/Cancel callback URLs (untrusted), IPN endpoint with Order Validation API validation of `tran_id`/amount/currency/status and idempotent processing; statuses VALID/FAILED/CANCELLED/EXPIRED/UNATTEMPTED handled; `paymentAmount = total = subtotal`; commission recorded once; risk_level=1 delivery hold until admin release; download after verified purchase and no hold via short-lived AWS S3 presigned URLs; multi-vendor items handled; admin-only refunds |
+| Phase 5 | Reviews require verified purchase (paid + paymentVerified order with matching product item), duplicate prevention, `moderationStatus` moderation (public approved only), OpenAI backend-only recommendations return sanitized products, `isVerifiedPurchase` defaults to false and is computed at read time, wishlist/favorites works |
 | Phase 6 | Admin dashboard stats use aggregation (all 6 collections), seller dashboard shows own data only (filtered by `item.sellerId`), buyer dashboard shows own activity only (filtered by `buyerId`), role-based access verified, product moderation (approve/reject/archival) |
 | Phase 7 | Full test suite passing (all 3 roles), performance acceptable (< 500ms aggregations), production deploy successful |
 

@@ -1,0 +1,27 @@
+{
+  "name": "pixelmart-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PixelMart multi-vendor digital product marketplace API (Phase 1 infrastructure)",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "check": "node scripts/check-syntax.mjs"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "dependencies": {
+    "@better-auth/mongo-adapter": "^1.7.30",
+    "better-auth": "^1.7.30",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "mongodb": "^7.10.1",
+    "mongoose": "^9.13.6"
+  }
+}

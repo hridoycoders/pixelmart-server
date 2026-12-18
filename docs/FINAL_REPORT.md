@@ -1,10 +1,13 @@
-# PixelMart — Final Documentation & Repository Consistency Audit Report
+# PixelMart — Final Documentation Audit & Phase 1 Infrastructure Report
 
 ## 1. Scope
 
-Documentation and repository finalization only. No application code, frontend components, backend source files, Mongoose models, API handlers, or application features were created.
+This report covers two completed pieces of work:
 
-**Latest architecture decision update:** Payment gateway finalized as **SSLCOMMERZ** (currency **BDT**, **Hosted Payment Page** integration, **Sandbox first / Production later**); the pending Stripe vs SSLCOMMERZ decision was removed across all six Server `docs/` files and stale README notes were updated. See Section 2A.
+1. **Final documentation audit** of the six central architecture documents in `server/docs/` and both repository READMEs.
+2. **Phase 1 infrastructure implementation only**: Client (Next.js) and Server (Express) project foundations, tests, and repository finalization.
+
+No Phase 2+ marketplace features, authentication UI/RBAC flows, Mongoose application models, checkout, SSLCOMMERZ, OpenAI, or AWS S3 integrations were implemented.
 
 Exactly **two GitHub repositories** are maintained as independent repositories with their own histories:
 
@@ -13,129 +16,132 @@ Exactly **two GitHub repositories** are maintained as independent repositories w
 | Client | https://github.com/hridoycoders/pixelmart-client | `master` |
 | Server | https://github.com/hridoycoders/pixelmart-server | `master` |
 
-The root documentation folder is **not** a Git repository and has no remote. The six central architecture documents are maintained in the Server repository under `docs/` and are linked from the Client README. Root copies are working documentation only.
+The root documentation folder is **not** a Git repository and has no remote. The six central architecture documents are maintained in the Server repository under `docs/` and are linked from the Client README. Root copies are working documentation only. Commit hashes and push verification are recorded in the final response and repository history (a commit cannot contain its own hash).
 
-## 2. Issues Found and Corrections Made
+## 2. Final Architecture Decisions (Approved & Documented)
 
-### Payment formula
-- Removed all contradictory statements that buyer total was `subtotal + platformCommission`.
-- Standardized everywhere to:
-  - `subtotal = Σ(price × quantity)`
-  - `platformCommission = Math.floor(subtotal × 0.10)`
-  - `sellerNetEarning = subtotal − platformCommission`
-  - `total = subtotal`
-  - `paymentAmount = total = subtotal`
-- Clarified buyer pays `subtotal` only; 10% platform commission is deducted from seller share, never added to buyer total.
-- Preserved and documented largest-remainder commission allocation with deterministic tie-breaker (lower item index), including reconciliation checks: `Σ(item.commission) = order.platformCommission` and `Σ(item.sellerEarning) + order.platformCommission = subtotal`.
-- Fixed cart totals: cart stores `platformCommission: 0` and `total = subtotal`; commission is calculated at order creation.
-- Fixed API order examples, payment records, dashboard metrics, roadmap tasks, and requirement checklist formulas. Added missing product `title` field to the schema and included it in the text index.
+| Area | Final Decision |
+|------|----------------|
+| **Authentication** | Better Auth with the official `@better-auth/mongo-adapter` (`mongodbAdapter(db)`). Database-backed sessions using supported default adapter behavior (persisted in `sessions`, referenced by an HttpOnly cookie and re-verified against MongoDB per request). No unsupported `storeSessionInDatabase` option. String user IDs. Roles `buyer`, `seller`, `admin`; default `buyer`; role changes server-controlled via supported `additionalFields` (`input: false`); seller only after admin approval. Default scrypt password hashing is preserved. |
+| **Payment** | SSLCOMMERZ, currency BDT (stored as integer poisha), Hosted Payment Page, sandbox first and production/live later via server environment variables. Server-side Session API initialization, untrusted Success/Fail/Cancel callback URLs, IPN endpoint, Order Validation API checks (transaction ID, exact amount, currency, status), idempotent processing, status handling for `VALID`/`FAILED`/`CANCELLED`/`EXPIRED`/`UNATTEMPTED`, and `risk_level = 1` delivery hold until admin verification release. |
+| **AI** | OpenAI API, backend-only (all requests made by the Express backend). Server-only `OPENAI_API_KEY` and configurable `OPENAI_MODEL`; key never exposed to the frontend. No AI calls during Phase 1. |
+| **File Storage** | Private AWS S3 bucket with no public access to paid digital files. `fileId` stores the S3 object key; short-lived presigned download URLs are generated server-side only after purchase and ownership verification. No upload/download during Phase 1. |
+| **Checkout** | One-page Checkout combining cart review, server-derived order summary, and payment initiation in one checkout experience. Preserves the existing order/payment backend architecture and formulas. No checkout implementation in Phase 1. |
 
-### Review moderation
-- Replaced all outdated boolean review moderation references with `moderationStatus: enum ['pending', 'approved', 'rejected']` (default `'pending'`).
-- Updated review creation/update/delete, public listing (approved reviews only), admin moderation queue, and moderation endpoint request (`moderationStatus` + optional `moderationReason`).
-- Preserved verified-purchase checks as read-time lookups against paid orders (`buyerId`, `paymentVerified: true`, `status: 'paid'`, `items.$elemMatch: { productId }`) and default `isVerifiedPurchase: false`.
+## 3. Documentation Audit
 
-### Better Auth
-- Verified against official Better Auth documentation and corrected documentation:
-  - Adapter package/import: `@better-auth/mongo-adapter` → `mongodbAdapter`.
-  - Top-level model mappings: `user: { modelName: "users" }`, `session: { modelName: "sessions" }`, `account: { modelName: "accounts" }`.
-  - Removed unsupported `storeSessionInDatabase` option.
-  - Documented default password hashing as **scrypt** (not bcrypt), stored in Better Auth `accounts` collection with `providerId: "credential"` (not `users.password` or `accessToken`).
-  - Preserved string Better Auth user IDs throughout application references.
-  - Preserved six application collections separate from Better Auth persistence collections.
-  - Preserved server-controlled roles, default `buyer`, and seller role only after admin approval.
+### Files audited
 
-### 2A. SSLCOMMERZ Architecture Decision Update (Current)
+- `server/docs/DATABASE_SCHEMA.md`
+- `server/docs/PROJECT_ARCHITECTURE.md`
+- `server/docs/API_DOCUMENTATION.md`
+- `server/docs/DEVELOPMENT_ROADMAP.md`
+- `server/docs/REQUIREMENT_CHECKLIST.md`
+- `server/docs/FINAL_REPORT.md`
+- `server/README.md`
+- `client/README.md`
+- Both `.gitignore` files and root `.gitignore`
 
-- Finalized provider: **SSLCOMMERZ** only (Stripe removed from scope), currency **BDT**, integration **Hosted Payment Page**, environment **Sandbox first, Production later**.
-- Documented server-side **Session API** initialization via `POST {SSLCOMMERZ base}/gwprocess/v4/api.php` with server-generated unique `tran_id`, exact decimal BDT `total_amount` derived from integer poisha, `currency=BDT`, and mandatory product/customer fields; client redirects to `GatewayPageURL` (no Easy Checkout script, no client secrets).
-- Documented **Success, Fail and Cancel callback URLs** (`/api/payments/callback/success`, `/api/payments/callback/fail`, `/api/payments/callback/cancel`) as untrusted browser redirects; client result pages read canonical status via `GET /api/payments/:orderId`.
-- Added documented **IPN endpoint** (`POST /api/payments/ipn`) and **Order Validation API** verification (`GET {SSLCOMMERZ base}/validator/api/validationserverAPI.php` with `val_id`, `store_id`, `store_passwd`, `format=json`): require response status `VALID` or `VALIDATED`, reject `INVALID_TRANSACTION`, and validate `tran_id`, exact amount in BDT/poisha, `currency`/`currency_type = BDT`, and `val_id` before marking payment verified.
-- Documented status handling: `VALID` → verified/paid after validation; `FAILED` → failed; `CANCELLED` → cancelled; `EXPIRED` → expired; `UNATTEMPTED` → unattempted. Non-success updates only the payment attempt, keeps order `pending`, blocks delivery, allows retry, and never downgrades paid orders.
-- Documented **risk_level = 1** handling: validated payment/order recorded with `deliveryHold: true` on payment and order; digital downloads blocked until admin completes additional verification and calls `POST /api/admin/orders/:id/release-hold`. Missing/unrecognized risk level is treated conservatively as a hold.
-- Documented **idempotency**: unique `payments.tranId` per attempt and partial unique `payments.providerPaymentId` (validated `val_id`), guarded atomic transitions; duplicate IPNs/callbacks cannot duplicate payments, seller earnings, or commission or regress finalized state.
-- Documented server-only environment variables `SSLCOMMERZ_ENV`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SERVER_PUBLIC_URL`; sandbox credentials used during development, production credentials configured later; no `.env` or secrets committed.
-- Preserved payment formula everywhere with BDT poisha internally: `subtotal = Σ(price × quantity)`, `platformCommission = Math.floor(subtotal × 0.10)`, `sellerNetEarning = subtotal − platformCommission` (90% base share), `total = subtotal`, `paymentAmount = total = subtotal`; largest-remainder per-item allocation unchanged. Buyer pays subtotal only.
-- Updated API endpoint numbering/cross-references, permission tables, admin release-hold action, download conditions (`deliveryHold !== true`), schema fields/enums/indexes, roadmap phases/tests, requirement checklist, and consistency tables.
-- Removed stale "Stripe or SSLCommerz pending" notes from Server README and Client README (Client change limited to the one stale pending-decision line).
+### Issues found and corrected
 
-### Payment API security
-- Replaced generic webhook request-body `signature` field and Stripe/SSLCommerz pending language with finalized SSLCOMMERZ official verification:
-  - Browser Success/Fail/Cancel callbacks are untrusted redirects and never confirm payment by themselves.
-  - IPN endpoint `POST /api/payments/ipn` validates successful transactions via official Order Validation API/store credentials.
-- Clarified client requests cannot mark payments verified.
-- Added idempotency by unique `tranId` and validated `providerPaymentId` (`val_id`); duplicate processing cannot create duplicate earnings or commission.
-- Added transaction ID (`tran_id`/`val_id`), exact BDT amount, and currency validation against initialized payment/order.
-- Ensured `paymentAmount = subtotal` and `commissionAmount` recorded once; preserved failed/cancelled behavior and extended consistent behavior to `expired` and `unattempted` payment-attempt statuses.
-- Made refunds admin-only via `POST /api/admin/orders/:id/refund` updating order/payment to `'refunded'`.
+- **Better Auth sessions**: Replaced stale JWT/stateless wording across docs/checklists/READMEs with database-backed sessions persisted in `sessions` using the supported default adapter behavior; confirmed no `storeSessionInDatabase` option is used.
+- **Server-controlled role**: Documented `additionalFields` with `role` default `buyer` and `input: false` (plus `sellerApplication`, `isBlocked`), top-level `user`/`session`/`account` `modelName` mappings (`users`, `sessions`, `accounts`), string user IDs, and Better Auth's scrypt default.
+- **AI provider**: Finalized and documented OpenAI API as backend-only with server-only `OPENAI_API_KEY` and configurable `OPENAI_MODEL`; removed ambiguous provider wording and Anthropic mentions.
+- **Storage provider**: Finalized and documented private AWS S3 bucket, `fileId` as S3 object key, and short-lived presigned URLs only after server-side purchase/ownership verification; updated the old Vercel Blob optional reference.
+- **Checkout flow**: Documented one-page Checkout across architecture, API docs, roadmap, schema lifecycle, and checklist; removed pending multi-step/one-page ambiguity.
+- **Response shape inconsistency**: Fixed the `PROJECT_ARCHITECTURE.md` response example so pagination `meta` sits inside `data` (matching API documentation).
+- **Schema gaps**: Added `sellerContactInfo` and `favorites` (wishlist within `users`, no 7th collection) to the `users` schema to match API and roadmap references.
+- **Health endpoint**: Documented `GET /api/health` response shape and permission table row; implemented in Phase 1 Server.
+- **Environment variables**: Standardized the server/client env variable plan (see Section 6) in docs and `.env.example` files; marked later-phase variables as reserved.
+- **Checklist integrity**: Updated stale JWT/storage/AI/checkout checklist wording while keeping **every `[ ]` assignment item unchecked** (no marketplace feature is marked complete).
+- **Gitignore gap**: `.env.*` previously matched `.env.example`; added `!.env.example` so templates can be tracked while real env files remain ignored.
 
-### API documentation
-- Standardized base URL and all endpoints to `/api/` prefix (including admin, downloads, recommendations, role permission table, and cross-references).
-- Removed `bankDetails` from seller contact info response sample.
-- Standardized download endpoints: `GET /api/downloads/history` and `GET /api/downloads/:productId`; documented verified-purchase ownership enforcement and signed time-limited URLs.
-- Updated product create/update fields to match schema (`title`, `shortDescription`, `fullDescription`, `price`, `discountPrice`, `categoryId`, `fileType`, `tags`) with server-managed fields excluded from client input.
-- Removed top-level `orders.sellerId` and updated multi-vendor examples with string `sellerId` per item and largest-remainder allocation.
-- Standardized review moderation endpoint and added admin review queue.
-- Added pagination/filter conventions and consistent error response table.
-- Fixed admin seed/management notes (block/unblock buyer/seller; protect admin accounts).
-- Preserved all existing mandatory endpoint functionality (39+ documented endpoints).
+## 4. Phase 1 Client Implementation
 
-### Cross-document consistency
-- Aligned cart lifecycle to `type: 'cart'` + `status: 'draft'`; removed old `type: 'draft'` references.
-- Aligned order status enum to `['draft', 'pending', 'paid', 'failed', 'refunded']`; payment status includes cancelled.
-- Aligned `orders.sellerId` removal, review moderation, download paths, payment webhook security, dashboard stats metrics, and environment variable documentation.
-- Added environment variable documentation (server-only secrets, only `NEXT_PUBLIC_API_URL` public on client; no `.env` committed).
-- Preserved unresolved decisions as pending rather than inventing answers.
+### Structure
 
-### Repository cleanup
-- Updated both `.gitignore` files to ignore `.env`, `.env.*`, `.env.local`, `.env.development.local`, `.env.production.local`, `.env.test.local`, `node_modules`, `.next`, `dist`, `build`, `coverage`, `logs`, and IDE files.
-- Updated Client README to link to central architecture docs in the Server repository (`docs/`), without referencing unavailable local files.
-- Added central docs to Server repository under `docs/` with README links.
-- Verified no secrets, environment files, or application source files are tracked.
+```text
+client/
+├── src/app/{globals.css,icon.svg,layout.tsx,page.tsx}
+├── src/components/layout/{site-header.tsx,site-footer.tsx}
+├── src/components/motion/fade-in.tsx
+├── src/components/providers/app-providers.tsx
+├── src/components/ui/button.tsx
+├── src/lib/{site.ts,utils.ts}
+├── .env.example, .gitignore, README.md
+├── components.json, eslint.config.mjs, next.config.ts
+├── package.json, package-lock.json, postcss.config.mjs, tsconfig.json
+```
 
-## 3. Files Modified / Added
+- **Stack**: Next.js 16.5.3 (App Router), React 19.3.1, TypeScript strict mode, Tailwind CSS v4 (`@tailwindcss/postcss`), shadcn/ui (`radix-nova` style, `button` component, `cn` helper, CSS-variable theme tokens), Framer Motion 15.0.3, lucide-react.
+- **UI**: Professional, mobile-responsive PixelMart Phase 1 placeholder root page with reusable sticky header, footer, shared providers (`MotionConfig reducedMotion="user"`), skip link, roadmap/status sections clearly marking planned features. No fake API endpoints, products, or marketplace features.
 
-| File | Location | Change |
-|------|----------|--------|
-| `DATABASE_SCHEMA.md` | Server `docs/` (and root working copy) | Better Auth config, payment formula, review moderation, product title, cart/order/payment consistency; latest SSLCOMMERZ payment schema/statuses/indexes, BDT poisha, risk hold |
-| `PROJECT_ARCHITECTURE.md` | Server `docs/` (and root working copy) | Better Auth, payments, reviews, download endpoints, env vars, consistency report; latest SSLCOMMERZ Hosted Payment Page architecture, callbacks/IPN/Order Validation/status/risk-hold rules |
-| `API_DOCUMENTATION.md` | Server `docs/` (and root working copy) | Full API consistency audit and corrections; latest SSLCOMMERZ initialize/callbacks/IPN/admin release-hold endpoints, BDT amounts, validation logic |
-| `DEVELOPMENT_ROADMAP.md` | Server `docs/` (and root working copy) | scrypt, moderationStatus, cart/order/payment formulas, allocation task, phase gates; latest SSLCOMMERZ sandbox/validation/status/risk-hold tasks |
-| `REQUIREMENT_CHECKLIST.md` | Server `docs/` (and root working copy) | Payment/webhook/review moderation/download/currency consistency; latest SSLCOMMERZ requirements, validation/status/risk-hold/security checks |
-| `FINAL_REPORT.md` | Server `docs/` (and root working copy) | This report including SSLCOMMERZ decision update and pending decisions |
-| `README.md`, `.gitignore` | Client repository | Docs links and ignore rules; latest one-line stale pending-payment-decision cleanup |
-| `README.md`, `.gitignore` | Server repository | Docs links and ignore rules; latest SSLCOMMERZ payment summary and pending decisions |
-| `docs/` (six files) | Server repository | Central architecture documentation location with latest SSLCOMMERZ update |
+### Commands tested
 
-## 4. Consistency Confirmation
+- `npm install` — succeeded (0 vulnerabilities reported by npm).
+- `npm run lint` — passed with no errors or warnings (after fixing one `next/link` usage in the header).
+- `npm run build` — succeeded; static routes `/`, `/_not-found`, `/icon.svg` generated.
+- `npm start` (production server) — root `/` returned `200` with rendered PixelMart Phase 1 content; `/icon.svg` returned `200`.
 
-- All six documentation files are consistent with each other and with the database schema.
-- No contradictory payment formula, review moderation field, Better Auth option, seller ID strategy, or endpoint prefix remains.
-- SSLCOMMERZ is documented consistently as the finalized provider (BDT, Hosted Payment Page, sandbox first, production later) with callbacks, IPN, Order Validation API checks, status handling, idempotency, and risk-hold delivery blocking.
-- No pending Stripe vs SSLCOMMERZ decision remains in docs or READMEs.
-- All mandatory assignment requirements are preserved.
-- All `[ ]` checklist items remain unchecked (planning/documentation only).
-- No application code was written at any point.
+**Environment note**: Native SWC binaries are blocked by an Application Control policy on this Windows machine, so Next.js uses its official WASM SWC fallback; Turbopack requires native binaries, therefore `dev`/`build` scripts use `--webpack`.
 
-## 5. Git Results (Verified Against Remotes)
+## 5. Phase 1 Server Implementation
 
-| Repository | Branch | Commit | Push Result |
-|------------|--------|--------|-------------|
-| Client | `master` | Client README pending-decision cleanup commit (see repository history / final response) | Pushed safely to `origin/master`; no force push |
-| Server | `master` | SSLCOMMERZ documentation update commit (see repository history / final response) | Pushed safely to `origin/master`; no force push |
+### Structure
 
-- Client remote: `https://github.com/hridoycoders/pixelmart-client.git`
-- Server remote: `https://github.com/hridoycoders/pixelmart-server.git`
-- No third repository or third remote was created. Root folder has no remote and is not pushed.
+```text
+server/
+├── docs/ (6 architecture files)
+├── scripts/check-syntax.mjs
+├── src/app.js
+├── src/server.js
+├── src/config/{auth.js,database.js,env.js}
+├── src/middleware/errorHandler.js
+├── src/routes/health.routes.js
+├── src/utils/AppError.js
+├── .env.example, .gitignore, README.md
+└── package.json, package-lock.json
+```
 
-## 6. Remaining Unresolved Decisions (Pending)
+- **Stack**: Node.js ES Modules, Express 5.3.0, Mongoose 9.13.6 / mongodb 7.10.1, Better Auth 1.7.30 with `@better-auth/mongo-adapter` 1.7.30, cors, cookie-parser, dotenv, helmet.
+- **Express app**: Helmet, CORS restricted to configured `CLIENT_ORIGIN` list with credentials, Better Auth mounted before `express.json()` (Express 5 wildcard `/api/auth/{*splat}`), JSON body parsing, cookie parsing, `/api/health`, 404 handler, centralized error handler with consistent `{ success, error, code }` shape.
+- **Better Auth foundation (`src/config/auth.js`)**: `createAuth(db)` using `betterAuth({...})` with `database: mongodbAdapter(db)`, top-level `user.modelName: "users"` with `additionalFields` (`role` default `"buyer"`, `sellerApplication`, `isBlocked`, all `input: false`), `session.modelName: "sessions"`, `account.modelName: "accounts"`, `emailAndPassword.enabled`, `trustedOrigins`. Mounted by `server.js` only when MongoDB is connected and `BETTER_AUTH_SECRET` is set.
+- **Startup/health**: Server starts even without MongoDB and reports truthful `database` state (`not_configured`, `disconnected`, or `connected`). Connection strings are redacted from logs.
 
-1. **Better Auth session storage**: configuration choice beyond documented supported options.
-2. **AI provider**: OpenAI, Anthropic, or other (pending; via environment variables).
-3. **Storage provider**: Vercel Blob, AWS S3, or self-hosted (pending; affects `fileId` format).
-4. **Checkout flow**: one-page vs multi-step (pending UI/UX decision; payment provider is finalized as SSLCOMMERZ Hosted Payment Page).
-5. **SSLCOMMERZ live production enablement**: sandbox store credentials are used during development; production/live store credentials and live endpoint switch are configured later via server environment variables only (not a provider choice).
+### Commands and results tested
 
-## 7. Readiness for Phase 1
+- `npm install` — succeeded (0 vulnerabilities reported by npm).
+- `npm run check` — syntax check passed for all source/script files.
+- `node src/server.js` (no `MONGODB_URI`) — started successfully; logged `status: not_configured`.
+- `GET /api/health` — `200` with `{"success":true,"data":{"status":"ok","database":"not_configured"}}`.
+- `GET /api/unknown` — `404` with `{"success":false,"error":"Route not found: GET /api/unknown","code":"ERR_NOT_FOUND"}`.
+- Malformed JSON `POST` — `400` with `code: "ERR_INVALID_JSON"` and consistent error shape.
+- CORS — allowed origin `http://localhost:3000` received `Access-Control-Allow-Origin: http://localhost:3000`; disallowed origin received no allow-origin header; Helmet headers present.
+- `createAuth` isolated initialization check with a stub DB object — instantiated successfully (Better Auth handler and API created; mapped collections `users`, `sessions`, `accounts`, `verification` resolved). This verifies configuration acceptance only, not real database behavior.
+- Unreachable local MongoDB URI test — server still started and `/api/health` truthfully returned `"database": "disconnected"`; the connection error was logged without credentials.
+- Auth route mounting check with a stub auth handler — `POST /api/auth/sign-up/email` reached the mounted handler (`200`, path preserved) on Express 5. This verifies routing only; no real authentication flow is implemented in Phase 1.
 
-PixelMart is ready to begin Phase 1 development. Documentation, repository structure, `.gitignore` rules, and security/consistency foundations are complete. SSLCOMMERZ sandbox credentials/configuration are required before Phase 4 payment implementation; live credentials come later. No application implementation has started.
+### MongoDB status
+
+**Not verified against a real database.** No valid `MONGODB_URI`/credentials were available in this environment, so no live MongoDB connection, Better Auth session persistence, or database-backed auth flow was tested or claimed. The health endpoint truthfully reported `not_configured`.
+
+## 6. Security
+
+- **Environment separation**: Client uses only `NEXT_PUBLIC_API_URL` (public). Server holds all sensitive variables (`MONGODB_URI`, `BETTER_AUTH_SECRET`, `SSLCOMMERZ_*`, `OPENAI_*`, `AWS_*`) and later-phase variables are reserved/empty in `.env.example`.
+- **Secrets protection**: `.env`, `.env.*`, and local env files are Git-ignored with `.env.example` explicitly allowed; no `.env` files, credentials, or secret values are tracked. Server logs redact MongoDB URIs.
+- **Better Auth**: Uses official MongoDB adapter and supported options only; database-backed sessions; HttpOnly cookie flow; server-controlled role fields (`input: false`) with default `buyer` so clients cannot self-assign seller/admin; no auth secrets exposed to the client.
+- **Remaining security work (later phases)**: rate limiting on auth/payment endpoints, CSRF verification beyond cookie SameSite/CORS configuration, RBAC and ownership middleware implementation and tests, input validation (Zod) once endpoints exist, production CSP/headers review for the Next.js app, SSLCOMMERZ IPN/Order Validation integration, private S3 bucket policy + presigned URL restrictions, and secret management for deployment.
+
+## 7. Remaining Work (Phase 2+)
+
+- **Phase 2**: Mongoose models for the six application collections (`users`, `products`, `orders`, `payments`, `reviews`, `categories`); Better Auth signup/login/logout/me flows with database-backed sessions; role verification and blocked-user middleware; seller application flow with admin approval; registration/login UI; protected routes.
+- **Phase 3**: Product CRUD and moderation (`pending` default → `approved`/`rejected`/`archived`), search/filter/sort/pagination, categories, reviews with verified-purchase checks and `moderationStatus`, private S3 upload/storage foundation.
+- **Phase 4**: Cart and draft orders, multi-vendor order items with price snapshots and largest-remainder commission allocation, one-page Checkout, SSLCOMMERZ Hosted Payment Page (sandbox first), callbacks/IPN/Order Validation API, risk-hold delivery blocking, downloads via short-lived presigned URLs, admin-only refunds.
+- **Phase 5**: OpenAI backend-only recommendations, review moderation queue, wishlist/favorites, admin/seller/buyer dashboards with MongoDB aggregation, production hardening (rate limiting, CSP review, deployment), and full end-to-end testing.
+
+## 8. Consistency Confirmation
+
+- All six documentation files agree on the finalized decisions (Better Auth DB-backed sessions, SSLCOMMERZ/BDT Hosted Payment Page, OpenAI backend-only, private AWS S3 + short-lived presigned URLs, one-page Checkout).
+- Payment formula is consistent: `subtotal = Σ(price × quantity)`, `platformCommission = Math.floor(subtotal × 0.10)`, `sellerNetEarning = subtotal − platformCommission`, `total = subtotal`, `paymentAmount = total = subtotal`, with largest-remainder per-item allocation.
+- All `[ ]` requirement checklist items remain unchecked.
+- Only two Git repositories exist; no third repository or remote was created.
