@@ -8,6 +8,7 @@ import { Router } from "express";
 import {
   createBuyerReview,
   listProductReviews,
+  listMyReviews,
   updateBuyerReview,
   deleteBuyerReview,
   listAdminReviews,
@@ -26,6 +27,7 @@ publicReviewRouter.get("/:productId/reviews", requireOptionalAuth(), listProduct
 buyerReviewRouter.use(requireAuth());
 buyerReviewRouter.use(requireRole("buyer"));
 buyerReviewRouter.use(requireNotBlocked());
+buyerReviewRouter.get("/", listMyReviews);
 buyerReviewRouter.post("/", createBuyerReview);
 buyerReviewRouter.patch("/:reviewId", updateBuyerReview);
 buyerReviewRouter.delete("/:reviewId", deleteBuyerReview);

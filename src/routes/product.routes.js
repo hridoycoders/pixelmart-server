@@ -18,6 +18,7 @@ import {
   suspendProduct,
   reactivateProduct,
 } from "../controllers/product.controller.js";
+import { searchProducts } from "../controllers/productSearch.controller.js";
 import {
   requireAuth,
   requireNotBlocked,
@@ -74,6 +75,12 @@ sellerProductRouter.delete(
 
 /** Router for public product browsing (no auth required). */
 export const publicProductRouter = Router();
+
+/** GET /search - Search/filter/sort products (approved + active only) */
+publicProductRouter.get(
+  "/search",
+  searchProducts,
+);
 
 /** GET / - Browse approved products with pagination, search, filters */
 publicProductRouter.get(

@@ -90,7 +90,11 @@ const productSchema = new Schema(
 
 // Index for frequently queried fields
 productSchema.index({ seller: 1, active: 1 });
-productSchema.index({ approvalStatus: 1, active: 1 });
+// Public listing/search: approved+active filter with newest-first ordering.
+// Also serves the plain { approvalStatus, active } prefix queries.
+productSchema.index({ approvalStatus: 1, active: 1, createdAt: -1 });
+// Public listing/search: approved+active filter with price sorting.
+productSchema.index({ approvalStatus: 1, active: 1, price: 1 });
 productSchema.index({ title: "text", description: "text" });
 
 export const Product = model("Product", productSchema);

@@ -16,9 +16,11 @@
 
 import { Order } from "../models/order.model.js";
 import { Product } from "../models/product.model.js";
+import { Review } from "../models/review.model.js";
 import { AppError } from "../utils/AppError.js";
 import { success } from "../utils/ResponseHandler.js";
 import { parsePage, parseLimit, calculateSkip } from "../utils/pagination.mjs";
+import { validateFilterField } from "../utils/safe-queries.mjs";
 import {
   sellerDashboardSalesQuerySchema,
   sellerDashboardPerformanceQuerySchema,
@@ -302,6 +304,62 @@ export async function getSellerEarnings(req, res) {
     "Seller earnings retrieved"
   );
 }
+
+// ============================================================
+// GET /api/seller/dashboard/reviews?page&limit&moderationStatus
+// Reviews left on this seller's products.
+// ============================================================
+
+export async function getSellerReviews(req, res) {
+  const sellerId = requireSellerId(req);
+
+  const page = parsePage(req.query?.page);
+  const limit = parseLimit(req.query?.limit);
+  const skip = calculateSkip(page, limit);
+
+  const moderationStatus = req.query?.moderationStatus;
+  const filter = {};
+  if (moderationStatus !== undefined && moderationStatus !== "") {
+    try {
+      validateFilterField(moderationStatus, ["pending", "approved", "rejected"]);
+      filter.moderationStatus = moderationStatus;
+    } catch {
+      throw new AppError(400, "Invalid moderation status filter", "ERR_INVALID_FILTER");
+    }
+  }
+
+  const sellerProducts = await Product.find({ seller: sellerId }).select("_id title").lean();
+  const productMap = new Map(sellerProducts.map((product) => [String(product._id), product.title]));
+  filter.product = { $in: sellerProducts.map((product) => product._id) };
+
+  const [total, reviews] = await Promise.all([
+    Review.countDocuments(filter),
+    Review.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+
+  return success(
+    res,
+    200,
+    {
+      reviews: reviews.map((review) => ({
+        id: String(review._id),
+        productId: String(review.product),
+        productTitle: productMap.get(String(review.product)) ?? null,
+        rating: review.rating,
+        content: review.content,
+        moderationStatus: review.moderationStatus,
+        verifiedPurchase: review.verifiedPurchase,
+        createdAt: review.createdAt,
+        // Buyer identity is not exposed to the seller.
+      })),
+    },
+    { page, limit, total, totalPages, hasNextPage: page < totalPages, hasPrevPage: page > 1 },
+    "Seller reviews retrieved"
+  );
+}
+
 
 // ============================================================
 // GET /api/seller/dashboard/products/performance?page&limit

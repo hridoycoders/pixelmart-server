@@ -12,6 +12,7 @@ import {
   getSellerSales,
   getSellerEarnings,
   getSellerProductPerformance,
+  getSellerReviews,
 } from "../controllers/sellerDashboard.controller.js";
 import { requireAuth, requireRole, requireNotBlocked } from "../middleware/auth.mjs";
 
@@ -32,3 +33,6 @@ sellerDashboardRouter.get("/earnings", getSellerEarnings);
 
 /** GET /api/seller/dashboard/products/performance - Product-wise sales */
 sellerDashboardRouter.get("/products/performance", getSellerProductPerformance);
+
+/** GET /api/seller/dashboard/reviews - Reviews on this seller's products */
+sellerDashboardRouter.get("/reviews", getSellerReviews);

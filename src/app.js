@@ -14,6 +14,8 @@ import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { recommendationRouter } from "./routes/recommendation.routes.js";
+import { publicCategoryRouter } from "./routes/category.routes.js";
+import { getProfile, updateProfile } from "./controllers/profile.controller.js";
 import {
   sellerProductRouter,
   publicProductRouter,
@@ -31,6 +33,7 @@ import {
 import { sellerOrderRouter } from "./routes/sellerOrder.routes.js";
 import { sellerDashboardRouter } from "./routes/sellerDashboard.routes.js";
 import { adminOrderRouter } from "./routes/adminOrder.routes.js";
+import { adminUserRouter, adminPaymentRouter, adminStatsRouter } from "./routes/adminManagement.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 
 /**
@@ -87,6 +90,8 @@ export function createApp() {
   app.use("/api/health", healthRouter);
 
   // ---- Public Product Routes ----
+  // Categories for product filtering.
+  app.use("/api/categories", publicCategoryRouter);
   // AI recommendations are mounted first so /recommendations is not
   // captured by the generic /:id product route.
   app.use("/api/products", recommendationRouter);
@@ -104,35 +109,9 @@ export function createApp() {
   const buyerRouter = express.Router();
   // requireAuth is applied here - routes within this router need auth
   buyerRouter.use(requireAuth());
-  buyerRouter.get("/profile", (req, res) => {
-    res.json({
-      success: true,
-      data: {
-        user: req.user,
-        message: "Buyer profile retrieved successfully",
-      },
-    });
-  });
-  buyerRouter.get("/products", (req, res) => {
-    // No extra auth check needed - just check req.user is set by requireAuth
-    res.json({
-      success: true,
-      data: {
-        message: "Product listing retrieved (buyer access)",
-      },
-    });
-  });
-  buyerRouter.put("/profile", requireRole("buyer"), (req, res) => {
-    // Only buyers can update their profile
-    res.json({
-      success: true,
-      data: {
-        user: req.user,
-        update: req.body,
-        message: "Buyer profile updated successfully",
-      },
-    });
-  });
+  // Real profile read/update (display name only).
+  buyerRouter.get("/profile", getProfile);
+  buyerRouter.put("/profile", requireRole("buyer"), updateProfile);
   app.use("/api/buyer", buyerRouter);
 
   // ---- Buyer Cart Routes ----
@@ -215,30 +194,11 @@ export function createApp() {
   // Require authentication, admin role, and not-blocked status
   app.use("/api/admin/orders", adminOrderRouter);
 
-  // ---- Admin Routes ----
-  const adminRouter = express.Router();
-  adminRouter.use(requireAuth());
-  adminRouter.use(requireRole("admin"));
-  adminRouter.get("/stats", (req, res) => {
-    res.json({
-      success: true,
-      data: {
-        message: "Admin statistics retrieved",
-        user: req.user,
-      },
-    });
-  });
-  adminRouter.get("/users", requireRole("admin"), (req, res) => {
-    // Only admins can list users
-    res.json({
-      success: true,
-      data: {
-        message: "Admin user list retrieved",
-        user: req.user,
-      },
-    });
-  });
-  app.use("/api/admin", adminRouter);
+  // ---- Admin Management Routes (admin-only) ----
+  // Real user management, read-only payment inspection and dashboard stats.
+  app.use("/api/admin/users", adminUserRouter);
+  app.use("/api/admin/payments", adminPaymentRouter);
+  app.use("/api/admin/stats", adminStatsRouter);
 
   // ---- Ownership-Protected Routes ----
   const protectedRouter = express.Router();

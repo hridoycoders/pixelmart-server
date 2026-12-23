@@ -139,6 +139,13 @@ export const profileUpdateSchema = z.object({
   displayName: z.string().optional(),
 });
 
+// Own-profile update: only the display name is editable (strict).
+export const updateProfileSchema = z
+  .object({
+    name: z.string().trim().min(2, "Name must be at least 2 characters").max(100),
+  })
+  .strict();
+
 // Cart item validation schemas
 export const addCartItemSchema = z.object({
   productId: z.string().min(1, "Product ID is required"),
@@ -285,6 +292,52 @@ export const sellerApplicationModerateSchema = z
   .refine((data) => data.action !== "reject" || (data.rejectionReason && data.rejectionReason.length >= 3), {
     message: "A rejection reason is required when rejecting",
     path: ["rejectionReason"],
+  });
+
+// ---- Admin management ----
+export const adminUserQuerySchema = z
+  .object({
+    page: z.string().optional(),
+    limit: z.string().optional(),
+    search: z.string().trim().max(200).optional(),
+    role: z.enum(["buyer", "seller", "admin"]).optional(),
+    blocked: z
+      .enum(["true", "false"])
+      .transform((value) => value === "true")
+      .optional(),
+  })
+  .strict();
+
+export const adminPaymentQuerySchema = z
+  .object({
+    page: z.string().optional(),
+    limit: z.string().optional(),
+    status: z.enum(["pending", "completed", "failed", "refunded"]).optional(),
+    from: z.coerce.date().optional(),
+    to: z.coerce.date().optional(),
+    search: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+// ---- Public product search ----
+const priceQuery = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+export const productSearchQuerySchema = z
+  .object({
+    q: z.string().trim().max(100).optional(),
+    category: z.string().trim().max(100).optional(),
+    minPrice: priceQuery.optional(),
+    maxPrice: priceQuery.optional(),
+    minRating: z.coerce.number().min(1).max(5).optional(),
+    fileType: z.string().trim().max(50).optional(),
+    sort: z.enum(["newest", "price_asc", "price_desc", "best_selling"]).optional(),
+    page: z.string().optional(),
+    limit: z.string().optional(),
+  })
+  .strict()
+  .refine((data) => data.minPrice === undefined || data.maxPrice === undefined || data.minPrice <= data.maxPrice, {
+    message: "minPrice must not exceed maxPrice",
+    path: ["maxPrice"],
   });
 
 // Validation middleware

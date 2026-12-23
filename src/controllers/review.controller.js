@@ -197,6 +197,52 @@ export async function listProductReviews(req, res) {
 }
 
 // ============================================================
+// GET /api/buyer/reviews
+// The authenticated buyer's own reviews (all moderation states).
+// ============================================================
+
+export async function listMyReviews(req, res) {
+  const buyerId = requireBuyerId(req);
+
+  const parsed = reviewListQuerySchema.safeParse(req.query ?? {});
+  if (!parsed.success) throw validationError(parsed.error);
+  const page = parsePage(parsed.data.page);
+  const limit = parseLimit(parsed.data.limit);
+  const skip = calculateSkip(page, limit);
+
+  const filter = { buyer: buyerId };
+  const [total, reviews] = await Promise.all([
+    Review.countDocuments(filter),
+    Review.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+  ]);
+
+  const productDocs = await Product.find({ _id: { $in: reviews.map((review) => review.product) } })
+    .select("title")
+    .lean();
+  const productTitles = new Map(productDocs.map((doc) => [String(doc._id), doc.title]));
+
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+
+  return success(
+    res,
+    200,
+    {
+      reviews: reviews.map((review) => ({
+        id: String(review._id),
+        productId: String(review.product),
+        productTitle: productTitles.get(String(review.product)) ?? null,
+        rating: review.rating,
+        content: review.content,
+        moderationStatus: review.moderationStatus,
+        createdAt: review.createdAt,
+      })),
+    },
+    { page, limit, total, totalPages, hasNextPage: page < totalPages, hasPrevPage: page > 1 },
+    "Your reviews retrieved"
+  );
+}
+
+// ============================================================
 // PATCH /api/buyer/reviews/:reviewId
 // ============================================================
 
