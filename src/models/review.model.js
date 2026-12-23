@@ -1,0 +1,41 @@
+import mongoose, { Schema, model } from "mongoose";
+
+const reviewSchema = new Schema(
+  {
+    product: {
+      type: Schema.Types.ObjectId,
+      ref: "Product",
+      required: true,
+    },
+    buyer: {
+      type: String,
+      required: true,
+      index: true,
+    },
+    rating: {
+      type: Number,
+      required: [true, "Rating is required"],
+      min: [1, "Rating must be at least 1"],
+      max: [5, "Rating must not exceed 5"],
+    },
+    content: {
+      type: String,
+      maxlength: [1000, "Review content must not exceed 1000 characters"],
+    },
+    moderationStatus: {
+      type: String,
+      enum: ["pending", "approved", "rejected"],
+      default: "pending",
+    },
+    verifiedPurchase: {
+      type: Boolean,
+      default: false,
+    },
+  },
+  { timestamps: true }
+);
+
+// Index for product and buyer queries
+reviewSchema.index({ product: 1, createdAt: -1 });
+reviewSchema.index({ buyer: 1, createdAt: -1 });
+reviewSchema.index({ moderationStatus: 1 });
