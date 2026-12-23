@@ -19,7 +19,7 @@ import { AppError } from "../utils/AppError.js";
 import { success } from "../utils/ResponseHandler.js";
 import { getNativeDb } from "../config/database.js";
 import { parsePage, parseLimit, calculateSkip } from "../utils/pagination.mjs";
-import { adminUserQuerySchema, adminPaymentQuerySchema } from "../middleware/validation.mjs";
+import { adminUserQuerySchema, adminPaymentQuerySchema, adminRoleUpdateSchema } from "../middleware/validation.mjs";
 
 function requireDb() {
   const db = getNativeDb();
@@ -147,6 +147,66 @@ export async function unblockUser(req, res) {
 
   await db.collection("users").updateOne({ _id: targetId }, { $set: { isBlocked: false } });
   return success(res, 200, { user: { ...mapSafeUser(target), isBlocked: false } }, null, "User unblocked");
+}
+
+// ============================================================
+// PATCH /api/admin/users/:id/role
+// Restricted role management. Rules:
+// - admins only (route), never their own role (no self-promotion)
+// - the last active admin can never be demoted
+// - buyer -> seller ONLY with an approved seller application
+//   (this feature cannot bypass the application review)
+// - conditional update prevents concurrent overwrites
+// ============================================================
+
+export async function updateUserRole(req, res) {
+  const adminId = req.user?.id;
+  const db = requireDb();
+  const targetId = toObjectId(req.params.id);
+
+  const parsed = adminRoleUpdateSchema.safeParse(req.body ?? {});
+  if (!parsed.success) throw validationError(parsed.error);
+  const newRole = parsed.data.role;
+
+  if (adminId && String(targetId) === String(adminId)) {
+    throw new AppError(409, "You cannot change your own role", "ERR_CANNOT_CHANGE_OWN_ROLE");
+  }
+
+  const target = await db.collection("users").findOne({ _id: targetId });
+  if (!target) throw new AppError(404, "User not found", "ERR_USER_NOT_FOUND");
+
+  const currentRole = typeof target.role === "string" ? target.role : "buyer";
+  if (currentRole === newRole) {
+    return success(res, 200, { user: mapSafeUser(target) }, null, "Role unchanged");
+  }
+
+  // A buyer can only become a seller through the reviewed application flow.
+  if (currentRole === "buyer" && newRole === "seller") {
+    const approvedApplication = await SellerApplication.exists({ applicant: String(targetId), status: "approved" });
+    if (!approvedApplication) {
+      throw new AppError(409, "A buyer can only become a seller through an approved seller application", "ERR_APPLICATION_REQUIRED");
+    }
+  }
+
+  // Never demote the last active admin.
+  if (currentRole === "admin" && newRole !== "admin") {
+    const activeAdmins = await db.collection("users").countDocuments({ role: "admin", isBlocked: { $ne: true } });
+    if (activeAdmins <= 1) {
+      throw new AppError(409, "Cannot change the role of the last active admin", "ERR_LAST_ACTIVE_ADMIN");
+    }
+  }
+
+  // Conditional update: never overwrite a concurrent role change.
+  const result = await db.collection("users").updateOne({ _id: targetId, role: currentRole }, { $set: { role: newRole } });
+  if (result.modifiedCount === 0) {
+    throw new AppError(409, "User role changed concurrently; retry", "ERR_ROLE_CONFLICT");
+  }
+
+  // Audit trail: no dedicated audit collection exists in this architecture,
+  // so a structured (non-secret) server log line records the change.
+  console.log(`[audit] role-change by=${adminId} target=${String(targetId)} from=${currentRole} to=${newRole} at=${new Date().toISOString()}`);
+
+  return success(res, 200, { user: { ...mapSafeUser(target), role: newRole } }, null, "User role updated");
 }
 
 // ============================================================

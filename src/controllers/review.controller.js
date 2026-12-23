@@ -340,6 +340,7 @@ export async function listAdminReviews(req, res) {
         rating: review.rating,
         content: review.content,
         moderationStatus: review.moderationStatus,
+        moderationReason: review.moderationReason ?? null,
         verifiedPurchase: review.verifiedPurchase,
         createdAt: review.createdAt,
       })),
@@ -364,9 +365,18 @@ export async function moderateAdminReview(req, res) {
   if (!parsed.success) throw validationError(parsed.error);
 
   // approve -> approved, reject -> rejected, hide -> pending (not public)
+  // The moderation reason is mandatory for rejection/hiding (Zod) and is
+  // persisted with the moderator and timestamp for auditability.
   const updated = await Review.findByIdAndUpdate(
     reviewId,
-    { $set: { moderationStatus: parsed.data.moderationStatus } },
+    {
+      $set: {
+        moderationStatus: parsed.data.moderationStatus,
+        moderationReason: parsed.data.reason ?? null,
+        moderatedBy: req.user?.id ?? null,
+        moderatedAt: new Date(),
+      },
+    },
     { new: true }
   ).lean();
 
@@ -377,7 +387,14 @@ export async function moderateAdminReview(req, res) {
   return success(
     res,
     200,
-    { review: { id: String(updated._id), moderationStatus: updated.moderationStatus } },
+    {
+      review: {
+        id: String(updated._id),
+        moderationStatus: updated.moderationStatus,
+        moderationReason: updated.moderationReason ?? null,
+        moderatedAt: updated.moderatedAt ?? null,
+      },
+    },
     null,
     "Review moderation updated"
   );

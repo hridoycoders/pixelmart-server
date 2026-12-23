@@ -27,6 +27,19 @@ const reviewSchema = new Schema(
       enum: ["pending", "approved", "rejected"],
       default: "pending",
     },
+    moderationReason: {
+      type: String,
+      default: null,
+      maxlength: [500, "Moderation reason must not exceed 500 characters"],
+    },
+    moderatedBy: {
+      type: String,
+      default: null,
+    },
+    moderatedAt: {
+      type: Date,
+      default: null,
+    },
     verifiedPurchase: {
       type: Boolean,
       default: false,

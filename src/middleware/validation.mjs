@@ -248,8 +248,13 @@ export const updateReviewSchema = z
 export const moderateReviewSchema = z
   .object({
     moderationStatus: z.enum(["pending", "approved", "rejected"]),
+    reason: z.string().trim().min(3, "Reason must be at least 3 characters").max(500).optional(),
   })
-  .strict();
+  .strict()
+  .refine((data) => data.moderationStatus === "approved" || (data.reason !== undefined && data.reason.length >= 3), {
+    message: "A moderation reason is required when rejecting or hiding a review",
+    path: ["reason"],
+  });
 
 export const reviewListQuerySchema = z
   .object({
@@ -339,6 +344,45 @@ export const productSearchQuerySchema = z
     message: "minPrice must not exceed maxPrice",
     path: ["maxPrice"],
   });
+
+// ---- Seller product upload / creation ----
+export const ALLOWED_PRODUCT_FILE_TYPES = ["pdf", "zip", "png", "jpg", "jpeg", "mp3", "mp4", "epub", "txt"];
+export const MAX_PRODUCT_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
+
+export const productUploadSchema = z
+  .object({
+    fileName: z.string().trim().min(1, "File name is required").max(200),
+    fileType: z.enum(ALLOWED_PRODUCT_FILE_TYPES),
+    fileSize: z.number().int().positive().max(MAX_PRODUCT_FILE_BYTES, "File exceeds the 50 MB limit"),
+  })
+  .strict();
+
+export const sellerProductCreateSchema = z
+  .object({
+    title: z.string().trim().min(3, "Title must be at least 3 characters").max(200),
+    shortDescription: z.string().trim().min(1, "Short description is required").max(200),
+    description: z.string().trim().min(10, "Description must be at least 10 characters"),
+    price: z.number().int().min(0, "Price must be non-negative").max(Number.MAX_SAFE_INTEGER),
+    discountPrice: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    category: z.string().regex(/^[a-fA-F0-9]{24}$/, "Invalid category ID"),
+    tags: z.array(z.string().trim().min(1).max(50)).max(20).optional(),
+    thumbnail: z.string().trim().max(500).optional(),
+    fileId: z.string().trim().max(1024).optional(),
+    fileType: z.enum(ALLOWED_PRODUCT_FILE_TYPES).optional(),
+    fileSize: z.number().int().positive().max(MAX_PRODUCT_FILE_BYTES).optional(),
+  })
+  .strict()
+  .refine((data) => data.discountPrice === undefined || data.discountPrice <= data.price, {
+    message: "Discount price cannot exceed price",
+    path: ["discountPrice"],
+  });
+
+// ---- Admin role management ----
+export const adminRoleUpdateSchema = z
+  .object({
+    role: z.enum(["buyer", "seller", "admin"]),
+  })
+  .strict();
 
 // Validation middleware
 export function validateBody(schema) {
