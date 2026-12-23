@@ -9,7 +9,7 @@
 //   never logged or returned.
 // - Generated URLs are never logged.
 
-import { S3Client, HeadObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { env } from "../config/env.js";
 import { AppError } from "../utils/AppError.js";
@@ -162,7 +162,55 @@ export function createStorageService({
     }
   }
 
-  return { getPrivateObjectMetadata, generatePresignedDownloadUrl };
+  /**
+   * Generate a short-lived presigned PUT URL for a private object upload.
+   * The object key is always server-controlled. No public ACL is applied:
+   * the bucket stays private and the object is only reachable through a
+   * signed URL.
+   *
+   * @param {object} args
+   * @param {string} args.key - Server-controlled object key
+   * @param {string} args.contentType - MIME type enforced on the upload
+   * @param {number} [args.expiresIn] - Seconds (1..300)
+   */
+  async function generatePresignedUploadUrl({ key, contentType, expiresIn = MAX_PRESIGNED_URL_EXPIRY_SECONDS } = {}) {
+    requireStorageConfig(config);
+    assertObjectKey(key);
+
+    if (typeof contentType !== "string" || contentType.trim() === "") {
+      throw new AppError(400, "Upload content type is required", "ERR_INVALID_CONTENT_TYPE");
+    }
+    if (!Number.isSafeInteger(expiresIn) || expiresIn < 1 || expiresIn > MAX_PRESIGNED_URL_EXPIRY_SECONDS) {
+      throw new AppError(
+        400,
+        `Invalid upload URL expiry: must be between 1 and ${MAX_PRESIGNED_URL_EXPIRY_SECONDS} seconds`,
+        "ERR_INVALID_EXPIRY"
+      );
+    }
+
+    const command = new PutObjectCommand({
+      Bucket: config.bucket,
+      Key: key,
+      ContentType: contentType,
+      // No ACL field: objects inherit the private bucket policy.
+    });
+
+    try {
+      const url = await presign(getClient(), command, { expiresIn });
+      return {
+        url,
+        objectKey: key,
+        contentType,
+        expiresInSeconds: expiresIn,
+        expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
+      };
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError(502, "Could not generate an upload link", "ERR_STORAGE_PRESIGN_FAILED");
+    }
+  }
+
+  return { getPrivateObjectMetadata, generatePresignedDownloadUrl, generatePresignedUploadUrl };
 }
 
 let defaultStorageService = null;

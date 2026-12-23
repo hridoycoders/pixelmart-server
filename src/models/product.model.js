@@ -34,7 +34,8 @@ const productSchema = new Schema(
     discountPrice: {
       type: Number,
       validate: {
-        validator: Number.isSafeInteger,
+        // null (no discount) is valid; a provided value must be a safe integer.
+        validator: (value) => value === null || value === undefined || Number.isSafeInteger(value),
         message: "Discount price must be a non-negative safe integer in BDT poisha",
       },
       default: null,

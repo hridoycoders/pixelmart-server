@@ -6,6 +6,7 @@
 import { Router } from "express";
 import {
   createProduct,
+  createUploadUrl,
   getSellerProducts,
   getSellerProduct,
   updateProduct,
@@ -35,6 +36,13 @@ import {
 export const sellerProductRouter = Router();
 sellerProductRouter.use(requireAuth());
 sellerProductRouter.use(requireNotBlocked());
+
+/** POST /upload-url - Authorize a private file upload (seller only) */
+sellerProductRouter.post(
+  "/upload-url",
+  requireRole("seller"),
+  createUploadUrl,
+);
 
 /** POST / - Create a new product (approved sellers only, pending status) */
 sellerProductRouter.post(

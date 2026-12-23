@@ -1,12 +1,75 @@
 // Product controller for PixelMart.
 // Handles seller product creation, public browsing, and admin management.
 
+import { randomUUID } from "node:crypto";
 import { Product } from "../models/product.model.js";
+import { Category } from "../models/category.model.js";
 import { AppError } from "../utils/AppError.js";
+import { success } from "../utils/ResponseHandler.js";
 import { validateBody, validateQuery } from "../middleware/validation.mjs";
-import { productSchema, productUpdateSchema } from "../middleware/validation.mjs";
+import { productSchema, productUpdateSchema, sellerProductCreateSchema, productUploadSchema } from "../middleware/validation.mjs";
 import { parsePage, parseLimit, calculateSkip, buildMetadata, DEFAULT_PAGE, DEFAULT_LIMIT, MAX_LIMIT } from "../utils/pagination.mjs";
 import { SORT_ALLOWLIST, FILTER_ALLOWLIST, validateSortField, validateSortDirection, validateFilterField } from "../utils/safe-queries.mjs";
+import { getStorageService, isValidObjectKey, MAX_PRESIGNED_URL_EXPIRY_SECONDS } from "../services/storage.service.js";
+
+// MIME types for the allowed digital product file types.
+const UPLOAD_CONTENT_TYPES = Object.freeze({
+  pdf: "application/pdf",
+  zip: "application/zip",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  mp3: "audio/mpeg",
+  mp4: "video/mp4",
+  epub: "application/epub+zip",
+  txt: "text/plain",
+});
+
+// ============================================================
+// CREATE UPLOAD URL
+// POST /api/seller/products/upload-url
+// Seller-only: authorizes a private S3 PUT for the digital file.
+// The object key is generated server-side under the seller's prefix.
+// ============================================================
+
+export async function createUploadUrl(req, res) {
+  const sellerId = req.user.id;
+
+  const parsed = productUploadSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    const error = new AppError(400, "Validation failed", "ERR_VALIDATION");
+    error.errors = parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }));
+    throw error;
+  }
+
+  const { fileType } = parsed.data;
+  const contentType = UPLOAD_CONTENT_TYPES[fileType];
+  // Server-controlled key: the client can never choose the path.
+  const objectKey = `products/${sellerId}/${randomUUID()}.${fileType}`;
+
+  const storage = getStorageService();
+  const upload = await storage.generatePresignedUploadUrl({
+    key: objectKey,
+    contentType,
+    expiresIn: MAX_PRESIGNED_URL_EXPIRY_SECONDS,
+  });
+
+  return success(
+    res,
+    201,
+    {
+      upload: {
+        uploadUrl: upload.url,
+        objectKey: upload.objectKey,
+        contentType: upload.contentType,
+        expiresInSeconds: upload.expiresInSeconds,
+        expiresAt: upload.expiresAt,
+      },
+    },
+    null,
+    "Upload URL generated"
+  );
+}
 
 // ============================================================
 // CREATE PRODUCT
@@ -16,69 +79,78 @@ import { SORT_ALLOWLIST, FILTER_ALLOWLIST, validateSortField, validateSortDirect
 // ============================================================
 
 export async function createProduct(req, res) {
-  // req.user is set by requireAuth + requireApprovedSeller
-  // req.user.id is the Better Auth string user ID (seller ID)
+  const sellerId = req.user.id;
 
-  const { title, shortDescription, description, price, discountPrice, category, tags } = req.body;
+  const parsed = sellerProductCreateSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    const error = new AppError(400, "Validation failed", "ERR_VALIDATION");
+    error.errors = parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }));
+    throw error;
+  }
+  const data = parsed.data;
+
+  // The category must exist.
+  const category = await Category.findById(data.category).select("_id").lean();
+  if (!category) {
+    throw new AppError(400, "Category not found", "ERR_CATEGORY_NOT_FOUND");
+  }
+
+  // A file reference is only accepted when it is a valid server-controlled key
+  // under THIS seller's private prefix (prevents referencing other sellers'
+  // files or arbitrary paths).
+  if (data.fileId) {
+    const expectedPrefix = `products/${sellerId}/`;
+    if (!isValidObjectKey(data.fileId) || !data.fileId.startsWith(expectedPrefix)) {
+      throw new AppError(400, "Invalid file reference", "ERR_INVALID_FILE_ID");
+    }
+    const extension = data.fileId.split(".").pop()?.toLowerCase() ?? "";
+    if (data.fileType && extension !== data.fileType) {
+      throw new AppError(400, "File type does not match the uploaded object", "ERR_FILE_TYPE_MISMATCH");
+    }
+  }
 
   const product = new Product({
-    seller: req.user.id,         // from verified session, NOT client input
-    title: title.trim(),
-    shortDescription: shortDescription.trim(),
-    description: description.trim(),
-    price: Number(price),
-    discountPrice: discountPrice !== undefined ? Number(discountPrice) : null,
-    category,
-    tags: tags ? tags.trim().split(",").map(t => t.trim()).filter(t => t) : [],
-    approvalStatus: "pending",   // NEW products always start pending
+    seller: sellerId, // from verified session, NEVER client input
+    title: data.title,
+    shortDescription: data.shortDescription,
+    description: data.description,
+    price: data.price,
+    discountPrice: data.discountPrice ?? null,
+    category: data.category,
+    tags: data.tags ?? [],
+    ...(data.thumbnail ? { thumbnail: data.thumbnail } : {}),
+    fileId: data.fileId ?? null,
+    fileType: data.fileType ?? null,
+    fileSize: data.fileSize ?? null,
+    approvalStatus: "pending", // NEW products always start pending
     active: true,
   });
 
-  // Validate price is safe integer
-  if (!Number.isInteger(product.price) || product.price < 0) {
-    throw new AppError(400, "Price must be a non-negative safe integer in BDT poisha");
-  }
+  const saved = await product.save();
 
-  // Validate discountPrice if provided
-  if (product.discountPrice !== null && (!Number.isInteger(product.discountPrice) || product.discountPrice < 0)) {
-    throw new AppError(400, "Discount price must be a non-negative safe integer in BDT poisha");
-  }
-
-  // Validate category exists in Category model
-  // (We trust the ref is valid; stricter validation would need DB query)
-
-  return product.save()
-    .then(saved => {
-      // Return safe object (exclude sensitive fields)
-      const response = saved.toObject();
-      delete response.__v;
-      delete response.seller; // Don't expose raw seller string in creation response... actually keep it
-      res.status(201).json({
-        success: true,
-        message: "Product created and pending approval",
-        data: {
-          product: {
-            id: response._id,
-            title: response.title,
-            shortDescription: response.shortDescription,
-            description: response.description,
-            price: response.price,
-            discountPrice: response.discountPrice,
-            category: response.category,
-            tags: response.tags,
-            thumbnail: response.thumbnail,
-            approvalStatus: response.approvalStatus,
-            active: response.active,
-            createdAt: response.createdAt,
-            updatedAt: response.updatedAt,
-          }
-        }
-      });
-    })
-    .catch(error => {
-      if (error instanceof AppError) throw error;
-      throw new AppError(500, "Failed to create product: " + error.message);
-    });
+  return success(
+    res,
+    201,
+    {
+      product: {
+        id: String(saved._id),
+        title: saved.title,
+        shortDescription: saved.shortDescription,
+        description: saved.description,
+        price: saved.price,
+        discountPrice: saved.discountPrice,
+        category: saved.category,
+        tags: saved.tags,
+        thumbnail: saved.thumbnail,
+        approvalStatus: saved.approvalStatus,
+        active: saved.active,
+        createdAt: saved.createdAt,
+        updatedAt: saved.updatedAt,
+      },
+    },
+    null,
+    "Product created and pending approval"
+  );
 }
 
 // ============================================================
@@ -92,13 +164,24 @@ export async function getSellerProducts(req, res) {
   const limit = parseLimit(req.query.limit);
   const skip = calculateSkip(page, limit);
 
-  // Build safe filter: only this seller's products
-  const filter = { seller: req.user.id };
+  // Seller sees ALL their products; optional status/active filters.
+  const sellerFilter = { seller: req.user.id };
+  if (typeof req.query.approvalStatus === "string" && req.query.approvalStatus !== "") {
+    try {
+      validateFilterField(req.query.approvalStatus, ["pending", "approved", "rejected"]);
+      sellerFilter.approvalStatus = req.query.approvalStatus;
+    } catch {
+      throw new AppError(400, "Invalid approval status filter", "ERR_INVALID_FILTER");
+    }
+  }
+  if (req.query.active === "true" || req.query.active === "false") {
+    sellerFilter.active = req.query.active === "true";
+  }
 
   // Count total for metadata (before pagination)
   let total;
   try {
-    total = await Product.countDocuments(filter).lean();
+    total = await Product.countDocuments(sellerFilter).lean();
   } catch (e) {
     throw new AppError(500, "Database error counting products");
   }
@@ -117,9 +200,8 @@ export async function getSellerProducts(req, res) {
     sort = { createdAt: -1 };
   }
 
-  // Build safe filter: only approved AND active products for public, but seller sees all their products
-  // Seller should see ALL their products regardless of approval status
-  const products = await Product.find({ seller: req.user.id })
+  // Seller sees ALL their products; optional status/active filters.
+  const products = await Product.find(sellerFilter)
     .sort(sort)
     .skip(skip)
     .limit(limit)
