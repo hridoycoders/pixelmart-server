@@ -189,6 +189,23 @@ const storageConfig = Object.freeze({
   },
 });
 
+// ---- AI recommendation provider (OpenAI-compatible; backend-only) ----
+// Optional: the API starts without it; recommendation endpoints then return 503.
+const aiApiKey = process.env.OPENAI_API_KEY?.trim() || "";
+const aiModel = process.env.OPENAI_MODEL?.trim() || "";
+const aiBaseUrl = (process.env.OPENAI_BASE_URL?.trim().replace(/\/+$/, "")) || "https://api.openai.com/v1";
+
+const aiConfig = Object.freeze({
+  apiKey: aiApiKey,
+  model: aiModel,
+  baseUrl: aiBaseUrl,
+  isReady: Boolean(aiApiKey && aiModel),
+  // Never expose the API key through stringification.
+  toString() {
+    return `[ai baseUrl=${aiBaseUrl} model=${aiModel || "unset"} ready=${Boolean(aiApiKey && aiModel)}]`;
+  },
+});
+
 // Sandbox gateway endpoints per official SSLCOMMERZ documentation
 // Sandbox: https://sandbox.sslcommerz.com
 // Production: https://securepay.sslcommerz.com
@@ -208,6 +225,8 @@ export const env = Object.freeze({
   sslcommerz: sslcommerzConfig,
   // Private S3 storage for digital product delivery (optional; never public).
   storage: storageConfig,
+  // AI recommendation provider (optional; backend-only key).
+  ai: aiConfig,
   // Optional frontend result pages. Empty when not configured: callbacks then
   // return safe JSON instead of redirecting. Never hardcode a frontend URL.
   paymentResultUrls: Object.freeze({

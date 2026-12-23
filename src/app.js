@@ -13,6 +13,7 @@ import {
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { healthRouter } from "./routes/health.routes.js";
+import { recommendationRouter } from "./routes/recommendation.routes.js";
 import {
   sellerProductRouter,
   publicProductRouter,
@@ -81,6 +82,9 @@ export function createApp() {
   app.use("/api/health", healthRouter);
 
   // ---- Public Product Routes ----
+  // AI recommendations are mounted first so /recommendations is not
+  // captured by the generic /:id product route.
+  app.use("/api/products", recommendationRouter);
   // Approved products browse - no auth required
   app.use("/api/products", publicProductRouter);
 

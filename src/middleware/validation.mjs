@@ -212,6 +212,13 @@ export const sellerDashboardPerformanceQuerySchema = z
   })
   .strict();
 
+// AI recommendation query validation (strict: no arbitrary filters).
+export const recommendationQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(12).optional(),
+  })
+  .strict();
+
 // Validation middleware
 export function validateBody(schema) {
   return (req, res, next) => {

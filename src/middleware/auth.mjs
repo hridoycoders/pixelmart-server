@@ -77,6 +77,24 @@ function _requireAuth() {
 }
 
 /**
+ * Express middleware that attaches a verified user when a session exists,
+ * but never rejects the request (for public endpoints with optional
+ * personalization).
+ *
+ * @returns {import('express').RequestHandler}
+ */
+function _requireOptionalAuth() {
+  return async function optionalAuthMiddleware(req, res, next) {
+    try {
+      await resolveUser(req);
+    } catch {
+      // Optional authentication: ignore missing/unavailable sessions.
+    }
+    next();
+  };
+}
+
+/**
  * Middleware that requires one of the specified roles.
  * Only server-verified roles are allowed (buyer, seller, admin).
  * Clients cannot supply role information.
@@ -225,9 +243,10 @@ function _requireOwnership(config = {}) {
 
 // Public API exports
 export const requireAuth = _requireAuth;
+export const requireOptionalAuth = _requireOptionalAuth;
 export const requireRole = _requireRole;
 export const requireOwnership = _requireOwnership;
 export const requireNotBlocked = _requireNotBlocked;
 
 // Alias for backward compatibility / convenience
-export { _requireAuth, _requireRole, _requireOwnership, _requireNotBlocked };
+export { _requireAuth, _requireOptionalAuth, _requireRole, _requireOwnership, _requireNotBlocked };
