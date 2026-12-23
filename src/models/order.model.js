@@ -106,7 +106,8 @@ orderSchema.index({ "items.product": 1 });
 orderSchema.index({ "items.seller": 1 });
 
 // Validation: ensure financial formula is consistent and allocate commission
-orderSchema.pre("save", function (next) {
+// Promise-style middleware: Mongoose 9 no longer passes a `next` callback.
+orderSchema.pre("save", function () {
   // Calculate line subtotals: priceSnap * quantity for each item
   if (this.items && this.items.length > 0) {
     // Calculate line subtotals
@@ -146,8 +147,6 @@ orderSchema.pre("save", function (next) {
       this.sellerAllocations = [];
     }
   }
-
-  next();
 });
 
 // Helper: Build seller subtotals from order items

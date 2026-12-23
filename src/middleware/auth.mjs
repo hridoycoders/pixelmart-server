@@ -8,8 +8,7 @@
 // the session via Better Auth's documented `auth.api.getSession({ headers })`.
 
 import { fromNodeHeaders } from "better-auth/node";
-import { createAuthMiddleware } from "@better-auth/core/api";
-import { APIError } from "@better-auth/core/error";
+import mongoose from "mongoose";
 import { AppError } from "../utils/AppError.js";
 
 // Valid role strings supported by the application
@@ -157,73 +156,71 @@ function _requireNotBlocked(config = {}) {
 /**
  * Middleware that verifies the authenticated user owns a resource.
  *
- * KNOWN LIMITATION: this legacy guard still uses better-call's
- * createAuthMiddleware and the Better Auth adapter context, which does not
- * work as Express middleware. It is retained for API compatibility only and
- * must NOT be used for new endpoints - payment ownership is enforced inside
- * the payment-session service instead.
+ * Repaired: the legacy implementation was a better-call middleware that read
+ * a non-existent `ctx.context.model` and could never run under Express. It is
+ * now plain Express middleware that resolves the Mongoose model by name
+ * (case-insensitive) and enforces the same contract:
+ * - resource ID read from params/body/query by `idParam`,
+ * - owner compared on `ownerField` with the verified session user ID,
+ * - admins bypass the owner check,
+ * - verified resource attached to req.verifiedResource / req.resourceId.
  *
  * @param {object} config - Configuration object
+ * @param {string} config.model - Mongoose model name of the resource (e.g. "product")
  * @param {string} [config.ownerField="userId"] - Field on the resource that holds the user ID
  * @param {string} [config.idParam="resourceId"] - Request parameter name containing the resource ID
- * @param {string} [config.forbiddenStatus="FORBIDDEN"] - HTTP status for forbidden access
- * @returns {Function} - Legacy better-call middleware
+ * @param {number} [config.forbiddenStatus=403] - HTTP status for forbidden access
+ * @returns {import('express').RequestHandler}
  */
 function _requireOwnership(config = {}) {
   const {
+    model: modelName,
     ownerField = "userId",
     idParam = "resourceId",
-    forbiddenStatus = "FORBIDDEN",
+    forbiddenStatus = 403,
   } = config;
 
-  return createAuthMiddleware(async (ctx) => {
-    const session = ctx.context.session;
-
-    if (!session?.user?.id) {
-      throw new APIError("UNAUTHORIZED");
-    }
-
-    const userId = ctx.context.session.user.id;
-    const resourceId = ctx.params[idParam] || ctx.body[idParam] || ctx.query[idParam];
-
-    if (!resourceId) {
-      throw new APIError("BAD_REQUEST", {
-        message: `Missing required parameter: ${idParam}`,
-      });
-    }
-
+  return async function requireOwnershipMiddleware(req, res, next) {
     try {
-      const resource = await ctx.context.adapter.findOne({
-        model: ctx.context.model,
-        where: [{ field: "id", value: resourceId }],
-      });
+      const user = await resolveUser(req);
+      if (!user) {
+        throw new AppError(401, "Authentication required", "ERR_UNAUTHORIZED");
+      }
 
+      const resourceId = req.params?.[idParam] || req.body?.[idParam] || req.query?.[idParam];
+      if (!resourceId) {
+        throw new AppError(400, `Missing required parameter: ${idParam}`, "ERR_MISSING_PARAM");
+      }
+      if (!modelName) {
+        throw new AppError(500, "Ownership check is misconfigured (missing model)", "ERR_OWNERSHIP_CONFIG");
+      }
+
+      const Model = Object.values(mongoose.models).find(
+        (m) => m.modelName.toLowerCase() === String(modelName).toLowerCase()
+      );
+      if (!Model) {
+        throw new AppError(500, `Ownership model not found: ${modelName}`, "ERR_OWNERSHIP_MODEL");
+      }
+      if (!mongoose.isValidObjectId(resourceId)) {
+        throw new AppError(400, "Invalid resource ID format", "ERR_INVALID_ID");
+      }
+
+      const resource = await Model.findById(resourceId).lean();
       if (!resource) {
-        throw new APIError("NOT_FOUND", {
-          message: `Resource not found: ${resourceId}`,
-        });
+        throw new AppError(404, "Resource not found", "ERR_RESOURCE_NOT_FOUND");
       }
 
-      if (resource[ownerField] !== userId) {
-        const userRole = ctx.context.session.user.role || "buyer";
-        if (userRole !== "admin") {
-          throw new APIError(forbiddenStatus, {
-            message: `Ownership mismatch. Resource owned by another user.`,
-          });
-        }
+      if (resource[ownerField] !== user.id && user.role !== "admin") {
+        throw new AppError(forbiddenStatus, "Ownership mismatch. Resource owned by another user.", "ERR_FORBIDDEN");
       }
 
-      ctx.request.verifiedResource = resource;
-      ctx.request.resourceId = resourceId;
-
-      return resource;
+      req.verifiedResource = resource;
+      req.resourceId = resourceId;
+      next();
     } catch (error) {
-      if (error instanceof APIError) throw error;
-      throw new APIError("INTERNAL_SERVER_ERROR", {
-        message: "Error checking resource ownership",
-      });
+      next(error);
     }
-  });
+  };
 }
 
 // Public API exports

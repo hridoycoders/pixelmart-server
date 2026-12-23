@@ -45,6 +45,33 @@ export function createApp() {
     }),
   );
 
+  // ---- Better Auth Routes ----
+  // The real Better Auth handler (registration, login, logout, sessions,
+  // password reset, ...) is mounted at /api/auth for ALL methods and paths.
+  // It MUST run before express.json(): Better Auth reads the raw request body
+  // itself (per the official Express integration).
+  //
+  // The instance is created in server.js (after the database connection) and
+  // exposed as globalThis.betterAuthInstance. It is looked up per request so
+  // tests and startup order stay flexible.
+  let cachedAuth = null;
+  let cachedAuthHandler = null;
+  app.all("/api/auth/{*splat}", (req, res, next) => {
+    const auth = globalThis.betterAuthInstance;
+    if (!auth) {
+      return res.status(503).json({
+        success: false,
+        error: "Authentication service is unavailable",
+        code: "ERR_AUTH_UNAVAILABLE",
+      });
+    }
+    if (cachedAuth !== auth) {
+      cachedAuth = auth;
+      cachedAuthHandler = toNodeHandler(auth);
+    }
+    return cachedAuthHandler(req, res, next);
+  });
+
   // ---- Request Body Parsing ----
   app.use(express.json({ limit: "1mb" }));
 
@@ -60,19 +87,6 @@ export function createApp() {
   // No session or role middleware: trust is established only via server-side
   // Order Validation inside the handlers. Paths match env.sslcommerz URLs.
   app.use("/api/payment", paymentCallbackRouter);
-
-  // Better Auth routes - registration, login, password reset, etc.
-  // These are provided by Better Auth and handle the full auth flow.
-  // Mounted at /api/auth - these do NOT require prior authentication.
-  // The actual Better Auth instance is created in server.js and mounted
-  // via global.betterAuthInstance after database connection.
-  // For now, mount a placeholder that allows the routes to be defined.
-  app.all("/api/auth/{*splat}", (_req, res) => {
-    res.status(501).json({
-      success: false,
-      error: "Better Auth not yet initialized - see server startup",
-    });
-  });
 
   // ---- Buyer Routes ----
   const buyerRouter = express.Router();
@@ -196,7 +210,7 @@ export function createApp() {
   // ---- Ownership-Protected Routes ----
   const protectedRouter = express.Router();
   protectedRouter.use(requireAuth());
-  protectedRouter.get("/resource/:resourceId", requireOwnership({ model: "product" }), (req, res) => {
+  protectedRouter.get("/resource/:resourceId", requireOwnership({ model: "product", ownerField: "seller" }), (req, res) => {
     res.json({
       success: true,
       data: {

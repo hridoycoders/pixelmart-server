@@ -248,6 +248,11 @@ export async function createBuyerOrder(req, res) {
   const orderSubtotal = orderItems.reduce((sum, item) => sum + item.lineSubtotal, 0);
   const orderPlatformCommission = Math.floor(orderSubtotal * 0.10);
   const orderTotal = orderSubtotal; // buyer pays subtotal only
+  // Required by the Order schema; equals what sellers actually receive.
+  const orderSellerNetEarning = orderSellerAllocations.reduce(
+    (sum, allocation) => sum + allocation.sellerNetEarning,
+    0
+  );
 
   // Create the order
   const newOrder = new Order({
@@ -255,6 +260,7 @@ export async function createBuyerOrder(req, res) {
     items: orderItems,
     subtotal: orderSubtotal,
     platformCommission: orderPlatformCommission,
+    sellerNetEarning: orderSellerNetEarning,
     total: orderTotal,
     paymentStatus: "pending", // Order is created but not yet paid
     orderStatus: "pending", // New order, unpaid
