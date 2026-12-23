@@ -113,6 +113,26 @@ function parseSslcommerzUrl(value, fallback) {
 }
 
 /**
+ * Parse an optional frontend redirect URL. Empty when not configured -
+ * callers must not hardcode a frontend URL.
+ */
+function parseOptionalHttpUrl(value, name) {
+  if (value === undefined || value === "") {
+    return "";
+  }
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error(`Invalid ${name}: expected an explicit http(s) URL.`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`Invalid ${name}: only http(s) URLs are supported.`);
+  }
+  return url.toString();
+}
+
+/**
  * Validate SSLCOMMERZ configuration.
  * Returns an object with the parsed config.
  * Configuration is optional — server starts even when credentials are absent.
@@ -155,4 +175,11 @@ export const env = Object.freeze({
   serverPublicUrl,
   // SSLCOMMERZ payment configuration (optional; does not affect server startup)
   sslcommerz: sslcommerzConfig,
+  // Optional frontend result pages. Empty when not configured: callbacks then
+  // return safe JSON instead of redirecting. Never hardcode a frontend URL.
+  paymentResultUrls: Object.freeze({
+    success: parseOptionalHttpUrl(process.env.CLIENT_PAYMENT_SUCCESS_URL, "CLIENT_PAYMENT_SUCCESS_URL"),
+    failure: parseOptionalHttpUrl(process.env.CLIENT_PAYMENT_FAILURE_URL, "CLIENT_PAYMENT_FAILURE_URL"),
+    cancel: parseOptionalHttpUrl(process.env.CLIENT_PAYMENT_CANCEL_URL, "CLIENT_PAYMENT_CANCEL_URL"),
+  }),
 });

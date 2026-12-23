@@ -21,6 +21,7 @@ import {
 import { buyerCartRouter } from "./routes/cart.routes.js";
 import { buyerOrderRouter } from "./routes/buyerOrder.routes.js";
 import { buyerPaymentRouter } from "./routes/payment.routes.js";
+import { paymentCallbackRouter } from "./routes/paymentCallback.routes.js";
 import { sellerOrderRouter } from "./routes/sellerOrder.routes.js";
 import { adminOrderRouter } from "./routes/adminOrder.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
@@ -54,6 +55,11 @@ export function createApp() {
   // ---- Public Product Routes ----
   // Approved products browse - no auth required
   app.use("/api/products", publicProductRouter);
+
+  // ---- Payment Gateway Callbacks (public - called by the gateway/browser) ----
+  // No session or role middleware: trust is established only via server-side
+  // Order Validation inside the handlers. Paths match env.sslcommerz URLs.
+  app.use("/api/payment", paymentCallbackRouter);
 
   // Better Auth routes - registration, login, password reset, etc.
   // These are provided by Better Auth and handle the full auth flow.
