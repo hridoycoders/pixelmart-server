@@ -58,9 +58,9 @@ try {
   );
   console.log("Result:", JSON.stringify(result));
   // Two entries with same sellerId should error
-  console.log("PASS: Multiple products from same seller\n");
+  console.log("FAIL: Duplicate sellerId was NOT rejected\n");
 } catch (err) {
-  console.log("FAIL (expected duplicate error):", err.message, "\n");
+  console.log("PASS: Duplicate sellerId rejected (expected):", err.message, "\n");
 }
 
 // Test 4: Zero commission
