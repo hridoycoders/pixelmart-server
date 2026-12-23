@@ -17,9 +17,9 @@ import { requireNotBlocked } from "../middleware/auth.mjs";
 export const buyerCartRouter = Router();
 
 // All cart routes require authentication, buyer role, and not blocked
-buyerCartRouter.use(requireAuth);
+buyerCartRouter.use(requireAuth());
 buyerCartRouter.use(requireRole("buyer"));
-buyerCartRouter.use(requireNotBlocked);
+buyerCartRouter.use(requireNotBlocked());
 
 /** GET /api/buyer/cart - Return buyer's current cart */
 buyerCartRouter.get("/", getBuyerCart);

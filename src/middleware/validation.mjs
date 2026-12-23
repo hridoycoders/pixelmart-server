@@ -170,6 +170,28 @@ export const cancelOrderSchema = z.object({
   orderStatus: z.enum(["pending"]).optional(),
 });
 
+// Payment initiation validation.
+// Only orderId and the buyer's own contact details are accepted.
+// Strict objects reject buyer ID, amount, currency, seller ID, commission,
+// transaction ID, or gateway credentials supplied by the client.
+export const initiatePaymentSchema = z
+  .object({
+    orderId: z
+      .string()
+      .regex(/^[a-fA-F0-9]{24}$/, "Invalid order ID"),
+    customer: z
+      .object({
+        name: z.string().trim().min(1, "Customer name is required").max(100),
+        email: z.string().trim().email("Customer email is invalid").max(200),
+        phone: z.string().trim().min(6, "Customer phone is required").max(20),
+        address1: z.string().trim().min(1, "Customer address is required").max(200),
+        city: z.string().trim().min(1, "Customer city is required").max(100),
+        country: z.string().trim().min(1).max(100).optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
 // Validation middleware
 export function validateBody(schema) {
   return (req, res, next) => {

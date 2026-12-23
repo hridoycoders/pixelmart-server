@@ -13,9 +13,9 @@ import { requireNotBlocked } from "../middleware/auth.mjs";
 export const sellerOrderRouter = Router();
 
 // All seller order routes require authentication, seller role, and not blocked
-sellerOrderRouter.use(requireAuth);
+sellerOrderRouter.use(requireAuth());
 sellerOrderRouter.use(requireRole("seller"));
-sellerOrderRouter.use(requireNotBlocked);
+sellerOrderRouter.use(requireNotBlocked());
 
 /** GET /api/seller/orders - List seller's orders with pagination and status filtering */
 sellerOrderRouter.get("/", listSellerOrders);

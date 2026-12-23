@@ -15,9 +15,9 @@ import { requireNotBlocked } from "../middleware/auth.mjs";
 export const buyerOrderRouter = Router();
 
 // All buyer order routes require authentication, buyer role, and not blocked
-buyerOrderRouter.use(requireAuth);
+buyerOrderRouter.use(requireAuth());
 buyerOrderRouter.use(requireRole("buyer"));
-buyerOrderRouter.use(requireNotBlocked);
+buyerOrderRouter.use(requireNotBlocked());
 
 /** POST /api/buyer/orders - Create order from cart (critical financial operation) */
 buyerOrderRouter.post("/", createBuyerOrder);

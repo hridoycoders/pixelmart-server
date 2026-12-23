@@ -14,9 +14,9 @@ import { requireNotBlocked } from "../middleware/auth.mjs";
 export const adminOrderRouter = Router();
 
 // All admin order routes require authentication, admin role, and not blocked
-adminOrderRouter.use(requireAuth);
+adminOrderRouter.use(requireAuth());
 adminOrderRouter.use(requireRole("admin"));
-adminOrderRouter.use(requireNotBlocked);
+adminOrderRouter.use(requireNotBlocked());
 
 /** GET /api/admin/orders/:id - Admin retrieves full order details */
 adminOrderRouter.get("/:id", getAdminOrder);

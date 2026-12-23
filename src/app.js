@@ -20,6 +20,7 @@ import {
 } from "./routes/product.routes.js";
 import { buyerCartRouter } from "./routes/cart.routes.js";
 import { buyerOrderRouter } from "./routes/buyerOrder.routes.js";
+import { buyerPaymentRouter } from "./routes/payment.routes.js";
 import { sellerOrderRouter } from "./routes/sellerOrder.routes.js";
 import { adminOrderRouter } from "./routes/adminOrder.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
@@ -70,7 +71,7 @@ export function createApp() {
   // ---- Buyer Routes ----
   const buyerRouter = express.Router();
   // requireAuth is applied here - routes within this router need auth
-  buyerRouter.use(requireAuth);
+  buyerRouter.use(requireAuth());
   buyerRouter.get("/profile", (req, res) => {
     res.json({
       success: true,
@@ -112,10 +113,15 @@ export function createApp() {
   // Require authentication, buyer role, and not-blocked status
   app.use("/api/buyer/orders", buyerOrderRouter);
 
+  // ---- Buyer Payment Routes ----
+  // Mounted under /api/buyer/payments (initiation only in this phase)
+  // Require authentication, buyer role, and not-blocked status
+  app.use("/api/buyer/payments", buyerPaymentRouter);
+
   // ---- Seller Routes ----
   const sellerRouter = express.Router();
-  sellerRouter.use(requireAuth);
-  sellerRouter.use(requireNotBlocked); // Blocked sellers cannot access
+  sellerRouter.use(requireAuth());
+  sellerRouter.use(requireNotBlocked()); // Blocked sellers cannot access
   sellerRouter.get("/profile", (req, res) => {
     res.json({
       success: true,
@@ -158,7 +164,7 @@ export function createApp() {
 
   // ---- Admin Routes ----
   const adminRouter = express.Router();
-  adminRouter.use(requireAuth);
+  adminRouter.use(requireAuth());
   adminRouter.use(requireRole("admin"));
   adminRouter.get("/stats", (req, res) => {
     res.json({
@@ -183,7 +189,7 @@ export function createApp() {
 
   // ---- Ownership-Protected Routes ----
   const protectedRouter = express.Router();
-  protectedRouter.use(requireAuth);
+  protectedRouter.use(requireAuth());
   protectedRouter.get("/resource/:resourceId", requireOwnership({ model: "product" }), (req, res) => {
     res.json({
       success: true,

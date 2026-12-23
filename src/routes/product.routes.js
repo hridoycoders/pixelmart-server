@@ -32,8 +32,8 @@ import {
  *  All routes are prefixed by the caller (e.g. /api/seller/products).
  */
 export const sellerProductRouter = Router();
-sellerProductRouter.use(requireAuth);
-sellerProductRouter.use(requireNotBlocked);
+sellerProductRouter.use(requireAuth());
+sellerProductRouter.use(requireNotBlocked());
 
 /** POST / - Create a new product (approved sellers only, pending status) */
 sellerProductRouter.post(
@@ -91,7 +91,7 @@ publicProductRouter.get(
 
 /** Router for admin product management. */
 export const adminProductRouter = Router();
-adminProductRouter.use(requireAuth);
+adminProductRouter.use(requireAuth());
 adminProductRouter.use(requireRole("admin"));
 
 /** GET / - List products (filterable by status, searchable) */
