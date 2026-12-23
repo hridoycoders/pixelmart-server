@@ -9,7 +9,7 @@
 //   never logged or returned.
 // - Generated URLs are never logged.
 
-import { S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { env } from "../config/env.js";
 import { AppError } from "../utils/AppError.js";
@@ -210,7 +210,23 @@ export function createStorageService({
     }
   }
 
-  return { getPrivateObjectMetadata, generatePresignedDownloadUrl, generatePresignedUploadUrl };
+  /**
+   * Delete a private object. Used ONLY for image cleanup after a successful
+   * database update - never for digital product files.
+   * @param {string} key - Server-controlled object key
+   */
+  async function deletePrivateObject(key) {
+    requireStorageConfig(config);
+    assertObjectKey(key);
+    try {
+      await getClient().send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
+      return { deleted: true };
+    } catch {
+      throw new AppError(502, "Could not delete the stored object", "ERR_STORAGE_DELETE_FAILED");
+    }
+  }
+
+  return { getPrivateObjectMetadata, generatePresignedDownloadUrl, generatePresignedUploadUrl, deletePrivateObject };
 }
 
 let defaultStorageService = null;

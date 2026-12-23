@@ -37,6 +37,7 @@ export const productSchema = z.object({
 export const productUpdateSchema = z.object({
   title: z.string().min(3).optional(),
   description: z.string().min(10).optional(),
+  shortDescription: z.string().max(200).optional(),
   price: z
     .number()
     .int()
@@ -51,6 +52,9 @@ export const productUpdateSchema = z.object({
   tags: z.array(z.string()).optional(),
   previewImages: z.array(z.string()).optional(),
   thumbnail: z.string().optional(),
+  // Private image keys (validated as seller-owned objects in the controller).
+  thumbnailKey: z.string().trim().max(1024).optional(),
+  previewImageKeys: z.array(z.string().trim().max(1024)).max(5, "At most 5 preview images").optional(),
   fileType: z.string().optional(),
   fileId: z.string().optional(),
   approvalStatus: z

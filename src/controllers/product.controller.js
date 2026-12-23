@@ -40,6 +40,15 @@ const UPLOAD_CONTENT_TYPES = Object.freeze({
 // The object key is generated server-side under the seller's prefix.
 // ============================================================
 
+// Test-only storage injection (never used by production code paths).
+let imageStorageOverride = null;
+export function setImageStorageForTests(service) {
+  imageStorageOverride = service;
+}
+function resolveImageStorage() {
+  return imageStorageOverride ?? getStorageService();
+}
+
 export async function createUploadUrl(req, res) {
   const sellerId = req.user.id;
 
@@ -157,7 +166,7 @@ export async function validateSellerImageKeys({
   sellerId,
   thumbnailKey,
   previewImageKeys = [],
-  storage = getStorageService(),
+  storage = resolveImageStorage(),
 }) {
   const keys = [...(thumbnailKey ? [thumbnailKey] : []), ...previewImageKeys];
   if (keys.length === 0) {
@@ -205,6 +214,11 @@ export async function createProduct(req, res) {
     throw error;
   }
   const data = parsed.data;
+
+  // A thumbnail image is required for every new product.
+  if (!data.thumbnailKey) {
+    throw new AppError(400, "A thumbnail image is required", "ERR_THUMBNAIL_REQUIRED");
+  }
 
   // The category must exist.
   const category = await Category.findById(data.category).select("_id").lean();
@@ -414,6 +428,55 @@ export async function getSellerProduct(req, res) {
 // Verify ownership. Never allow seller to modify sellerId or approval status.
 // ============================================================
 
+/**
+ * Safely delete image objects that are no longer referenced after a
+ * successful database update.
+ *
+ * Safety:
+ * - Only keys under a "/images/" prefix are ever deleted (digital product
+ *   files can never be touched).
+ * - Objects still referenced by any product are kept.
+ * - Failures are logged (sanitized) and leave the object orphaned rather than
+ *   risking data loss - a periodic cleanup can remove them later.
+ *
+ * @param {object} args
+ * @param {string[]} args.removedKeys
+ * @param {object} [args.storage] - Injectable storage (tests); defaults to S3
+ * @param {(key: string) => Promise<boolean>} [args.isReferenced]
+ * @returns {Promise<Array<{ key: string, deleted: boolean, reason?: string }>>}
+ */
+export async function cleanupRemovedImageKeys({
+  removedKeys,
+  storage = resolveImageStorage(),
+  isReferenced,
+}) {
+  const results = [];
+  const referenced =
+    isReferenced ??
+    (async (key) =>
+      Boolean(await Product.exists({ $or: [{ thumbnailKey: key }, { previewImageKeys: key }] })));
+
+  for (const key of removedKeys) {
+    try {
+      if (!isValidObjectKey(key) || !key.includes("/images/")) {
+        results.push({ key, deleted: false, reason: "not-an-image-key" });
+        continue;
+      }
+      if (await referenced(key)) {
+        results.push({ key, deleted: false, reason: "still-referenced" });
+        continue;
+      }
+      await storage.deletePrivateObject(key);
+      results.push({ key, deleted: true });
+    } catch (error) {
+      // Sanitized log only: never a URL, credential or full key.
+      console.error(`[image-cleanup] Failed to delete an image object (${error?.name ?? "Error"}); object left for later cleanup.`);
+      results.push({ key, deleted: false, reason: "delete-failed" });
+    }
+  }
+  return results;
+}
+
 export async function updateProduct(req, res) {
   const productId = req.params.id;
 
@@ -438,7 +501,7 @@ export async function updateProduct(req, res) {
   const result = productUpdateSchema.safeParse(req.body);
 
   if (!result.success) {
-    const errors = result.error.errors.map(err => ({
+    const errors = result.error.issues.map(err => ({
       path: err.path.join("."),
       message: err.message,
     }));
@@ -461,6 +524,24 @@ export async function updateProduct(req, res) {
     // Explicitly NOT updating: seller, approvalStatus
   };
 
+  // Image management (owner only). Only seller-owned, metadata-verified keys
+  // are accepted; legacy products are untouched unless images are supplied.
+  let removedImageKeys = [];
+  if (validatedData.thumbnailKey !== undefined || validatedData.previewImageKeys !== undefined) {
+    const imageKeys = await validateSellerImageKeys({
+      sellerId: req.user.id,
+      thumbnailKey: validatedData.thumbnailKey ?? product.thumbnailKey ?? undefined,
+      previewImageKeys: validatedData.previewImageKeys ?? product.previewImageKeys ?? [],
+    });
+
+    updateData.thumbnailKey = imageKeys.thumbnailKey;
+    updateData.previewImageKeys = imageKeys.previewImageKeys;
+
+    const previousKeys = [product.thumbnailKey, ...(product.previewImageKeys ?? [])].filter(Boolean);
+    const nextKeys = new Set([imageKeys.thumbnailKey, ...imageKeys.previewImageKeys].filter(Boolean));
+    removedImageKeys = previousKeys.filter((key) => !nextKeys.has(key));
+  }
+
   // If title/description changes and product was previously approved,
   // we could trigger reapproval, but per the rules: "Seller cannot modify approval status"
   // So we just leave approvalStatus as-is regardless
@@ -477,6 +558,12 @@ export async function updateProduct(req, res) {
       throw new AppError(404, "Product not found");
     }
 
+    // Cleanup runs only AFTER the database update succeeded. Failures are
+    // contained inside cleanupRemovedImageKeys (objects stay orphaned).
+    if (removedImageKeys.length > 0) {
+      await cleanupRemovedImageKeys({ removedKeys: removedImageKeys });
+    }
+
     res.json({
       success: true,
       message: "Product updated successfully",
@@ -491,6 +578,8 @@ export async function updateProduct(req, res) {
           category: updated.category,
           tags: updated.tags,
           thumbnail: updated.thumbnail,
+          hasThumbnail: Boolean(updated.thumbnailKey),
+          previewImageCount: (updated.previewImageKeys ?? []).length,
           approvalStatus: updated.approvalStatus,
           active: updated.active,
           createdAt: updated.createdAt,
