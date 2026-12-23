@@ -13,6 +13,7 @@ import {
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { healthRouter } from "./routes/health.routes.js";
+import { productRouter } from "./routes/product.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 
 /**
@@ -40,6 +41,10 @@ export function createApp() {
   // ---- Public Routes (no authentication required) ----
   // Health check - always public, no auth middleware mounted
   app.use("/api/health", healthRouter);
+
+  // ---- Public Product Routes ----
+  // Approved products browse - no auth required
+  app.use("/api/products", productRouter);
 
   // Better Auth routes - registration, login, password reset, etc.
   // These are provided by Better Auth and handle the full auth flow.
@@ -107,15 +112,7 @@ export function createApp() {
       },
     });
   });
-  sellerRouter.get("/products", requireRole("seller"), (req, res) => {
-    // Only sellers can list their products
-    res.json({
-      success: true,
-      data: {
-        message: "Seller product listing retrieved",
-      },
-    });
-  });
+  
   sellerRouter.put("/profile", requireRole("seller"), (req, res) => {
     // Only sellers can update their profile
     res.json({
@@ -128,6 +125,18 @@ export function createApp() {
     });
   }
   app.use("/api/seller", sellerRouter);
+
+  // ---- Seller Product Routes ----
+  // All seller product routes are mounted under /api/seller/products
+  app.use("/api/seller/products", productRouter);
+
+  // ---- Public Product Routes ----
+  // Approved products browse - no auth required
+  app.use("/api/products", productRouter);
+
+  // ---- Admin Product Routes ----
+  // Admin product management - admin only
+  app.use("/api/admin/products", productRouter);
 
   // ---- Admin Routes ----
   const adminRouter = express.Router();
