@@ -76,6 +76,74 @@ const serverPublicUrl =
  * Server-only configuration for Phase 1 infrastructure.
  * Never import this module into client-side code and never log secret values.
  */
+function parseSslcommerzBoolean(value, fallback = false) {
+  if (value === undefined || value === "") {
+    return fallback;
+  }
+  const lower = value.trim().toLowerCase();
+  if (lower === "true") return true;
+  if (lower === "false") return false;
+  throw new Error(`Invalid SSLCOMMERZ_IS_SANDBOX value: "${value}". Expected "true" or "false".`);
+}
+
+function parseSslcommerzStoreId(value) {
+  if (value === undefined || value === "") {
+    return ""; // optional, empty means not configured
+  }
+  return value.trim();
+}
+
+function parseSslcommerzStorePassword(value) {
+  if (value === undefined || value === "") {
+    return ""; // optional, empty means not configured
+  }
+  return value.trim();
+}
+
+function parseSslcommerzUrl(value, fallback) {
+  if (value === undefined || value === "") {
+    return fallback;
+  }
+  try {
+    new URL(value);
+    return value;
+  } catch {
+    throw new Error(`Invalid SSLCOMMERZ URL: "${value}". Must be a valid http(s) URL.`);
+  }
+}
+
+/**
+ * Validate SSLCOMMERZ configuration.
+ * Returns an object with the parsed config.
+ * Configuration is optional — server starts even when credentials are absent.
+ */
+function getSslcommerzConfig() {
+  const isValidConfig = (
+    parseSslcommerzStoreId(process.env.SSLCOMMERZ_STORE_ID) !== "" ||
+    parseSslcommerzStorePassword(process.env.SSLCOMMERZ_STORE_PASSWORD) !== ""
+  );
+
+  return Object.freeze({
+    storeId: parseSslcommerzStoreId(process.env.SSLCOMMERZ_STORE_ID),
+    storePassword: parseSslcommerzStorePassword(process.env.SSLCOMMERZ_STORE_PASSWORD),
+    isSandbox: parseSslcommerzBoolean(process.env.SSLCOMMERZ_IS_SANDBOX, true),
+    returnUrl: parseSslcommerzUrl(process.env.SSLCOMMERZ_RETURN_URL, "http://localhost:5000/api/payment/success"),
+    failUrl: parseSslcommerzUrl(process.env.SSLCOMMERZ_FAIL_URL, "http://localhost:5000/api/payment/failure"),
+    cancelUrl: parseSslcommerzUrl(process.env.SSLCOMMERZ_CANCEL_URL, "http://localhost:5000/api/payment/cancel"),
+    ipnUrl: parseSslcommerzUrl(process.env.SSLCOMMERZ_IPN_URL, "http://localhost:5000/api/payment/ipn"),
+    // Configuration readiness: true only when both store ID and store password are provided
+    isReady: isValidConfig,
+  });
+}
+
+const sslcommerzConfig = getSslcommerzConfig();
+
+// Sandbox gateway endpoints per official SSLCOMMERZ documentation
+// Sandbox: https://sandbox.sslcommerz.com
+// Production: https://www.sslcommerz.com
+const SSLCOMMERZ_SANDBOX_BASE = "https://sandbox.sslcommerz.com";
+const SSLCOMMERZ_PRODUCTION_BASE = "https://www.sslcommerz.com";
+
 export const env = Object.freeze({
   nodeEnv,
   isProduction: nodeEnv === "production",
@@ -85,4 +153,6 @@ export const env = Object.freeze({
   betterAuthUrl: process.env.BETTER_AUTH_URL?.trim().replace(/\/+$/, "") || `http://localhost:${port}`,
   clientOrigins: Object.freeze(parseOrigins(process.env.CLIENT_ORIGIN, "http://localhost:3000")),
   serverPublicUrl,
+  // SSLCOMMERZ payment configuration (optional; does not affect server startup)
+  sslcommerz: sslcommerzConfig,
 });
