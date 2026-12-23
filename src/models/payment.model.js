@@ -1,5 +1,19 @@
 import mongoose, { Schema, model } from "mongoose";
 
+// Payment lifecycle (documentation only - order status updates are NOT performed here):
+// 1. Attempt created:            Payment.paymentStatus = "pending", gateway_status = "pending".
+// 2. Gateway session initialized: session key recorded; still pending.
+// 3. Gateway validated:          Server-to-server verification of tran_id, amount, currency, order.
+// 4. Payment completed:          Payment.paymentStatus = "completed" and verified_at set,
+//                                ONLY after successful server-side gateway verification.
+// 5. Payment failed/refunded:    gateway_status reflects the gateway outcome; failure_reason recorded.
+//
+// Critical invariants:
+// - A Payment document's existence alone must NEVER mark an order paid.
+// - Order.paymentStatus becomes "completed" only after verified payment processing succeeds
+//   (implemented in a later task - not here).
+// - A failed attempt must not mark the order paid.
+// - Order.orderStatus and Order.paymentStatus are distinct from Payment.paymentStatus.
 const paymentSchema = new Schema(
   {
     order: {
@@ -15,10 +29,18 @@ const paymentSchema = new Schema(
     amount: {
       type: Number,
       required: [true, "Payment amount is required"],
-      min: [0, "Amount must be positive"],
+      min: [1, "Amount must be positive (minimum 1 poisha)"],
+      validate: {
+        validator: function (v) {
+          // Number.isSafeInteger rejects NaN, Infinity, decimals and unsafe integers.
+          return Number.isSafeInteger(v) && v >= 1;
+        },
+        message: "Payment amount must be a positive safe integer in BDT poisha",
+      },
     },
     currency: {
       type: String,
+      enum: ["BDT"],
       default: "BDT",
     },
     providerReference: {
@@ -49,7 +71,6 @@ const paymentSchema = new Schema(
     },
     sslcommerz_tran_id: {
       type: String,
-      sparse: true,
     },
     sslcommerz_session_key: {
       type: String,
@@ -72,15 +93,15 @@ const paymentSchema = new Schema(
   { timestamps: true }
 );
 
-// Index for transaction ID uniqueness (only when present)
-paymentSchema.index({ transactionId: 1 }, { sparse: true });
-
 // Index for order and buyer queries
+// Note: transactionId uniqueness is declared at field level (unique + sparse).
 paymentSchema.index({ order: 1 });
 paymentSchema.index({ buyer: 1, createdAt: -1 });
 
-// Index for gateway transaction lookup (sparse allows multiple failed attempts before success)
-paymentSchema.index({ sslcommerz_tran_id: 1 }, { sparse: true });
+// Gateway transaction uniqueness: a non-empty SSLCOMMERZ tran_id cannot be
+// assigned to two Payment documents. Sparse allows multiple pending/failed
+// attempts (missing tran_id) and legitimate retries with different tran_ids.
+paymentSchema.index({ sslcommerz_tran_id: 1 }, { unique: true, sparse: true });
 
 // Export the mongoose model
 export const Payment = model("Payment", paymentSchema);
