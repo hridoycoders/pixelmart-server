@@ -4,7 +4,12 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import { createAuthMiddleware, requireNotBlocked } from "./middleware/auth.js";
+import {
+  createAuthMiddleware,
+  requireNotBlocked,
+  requireRole,
+  requireOwnership,
+} from "./middleware/auth.js";
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { healthRouter } from "./routes/health.routes.js";

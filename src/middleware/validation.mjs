@@ -1,0 +1,228 @@
+// Request validation middleware for PixelMart API endpoints.
+// Uses Zod for schema-based validation.
+
+import { z } from "zod";
+
+// Schema definitions
+export const productSchema = z.object({
+  title: z.string().min(3, "Title must be at least 3 characters"),
+  description: z.string().min(10, "Description must be at least 10 characters"),
+  price: z
+    .number()
+    .int()
+    .min(0, "Price must be non-negative")
+    .transform((val) => {
+      if (!Number.isInteger(val) || !Number.isSafeInteger(val)) {
+        throw new Error("Price must be a non-negative safe integer");
+      }
+      return val;
+    }),
+  discountPrice: z
+    .number()
+    .int()
+    .min(0, "Discount price must be non-negative")
+    .optional(),
+  category: z.string().min(1, "Category is required"),
+  tags: z.array(z.string()).optional(),
+  previewImages: z.array(z.string()).optional(),
+  thumbnail: z.string().optional(),
+  fileType: z.string().optional(),
+  fileId: z.string().optional(),
+  approvalStatus: z
+    .enum(["pending", "approved", "rejected"])
+    .default("pending"),
+  active: z.boolean().default(true),
+});
+
+export const productUpdateSchema = z.object({
+  title: z.string().min(3).optional(),
+  description: z.string().min(10).optional(),
+  price: z
+    .number()
+    .int()
+    .min(0)
+    .optional(),
+  discountPrice: z
+    .number()
+    .int()
+    .min(0)
+    .optional(),
+  category: z.string().min(1).optional(),
+  tags: z.array(z.string()).optional(),
+  previewImages: z.array(z.string()).optional(),
+  thumbnail: z.string().optional(),
+  fileType: z.string().optional(),
+  fileId: z.string().optional(),
+  approvalStatus: z
+    .enum(["pending", "approved", "rejected"])
+    .optional(),
+  active: z.boolean().optional(),
+});
+
+export const orderSchema = z.object({
+  buyer: z.string().min(1, "Buyer ID is required"),
+  items: z
+    .array(
+      z.object({
+        product: z.string().min(1, "Product ID is required"),
+        seller: z.string().min(1, "Seller ID is required"),
+        quantity: z.number().int().min(1, "Quantity must be at least 1"),
+        priceSnap: z.number().int().min(0, "Price must be non-negative"),
+        lineSubtotal: z.number().int().min(0, "Line subtotal must be non-negative"),
+      })
+    )
+    .min(1, "At least one item is required"),
+  sellerAllocations: z
+    .array(
+      z.object({
+        sellerId: z.string().min(1, "Seller ID is required"),
+        sellerSubtotal: z.number().int().min(0, "Seller subtotal must be non-negative"),
+        allocatedCommission: z.number().int().min(0, "Allocated commission must be non-negative"),
+        sellerNetEarning: z.number().int().min(0, "Net earning must be non-negative"),
+      })
+    )
+    .optional(),
+  subtotal: z.number().int().min(0, "Subtotal must be non-negative"),
+  platformCommission: z.number().int().min(0, "Commission must be non-negative"),
+  sellerNetEarning: z.number().int().min(0, "Net earning must be non-negative"),
+  total: z.number().int().min(0, "Total must be non-negative"),
+  paymentStatus: z
+    .enum(["pending", "completed", "failed", "refunded"])
+    .optional()
+    .default("pending"),
+  orderStatus: z
+    .enum(["pending", "confirmed", "shipped", "delivered", "cancelled"])
+    .optional()
+    .default("pending"),
+});
+
+export const orderItemSchema = z.object({
+  quantity: z.number().int().min(1, "Quantity must be at least 1"),
+  priceSnap: z.number().int().min(0, "Price must be non-negative"),
+  lineSubtotal: z.number().int().min(0, "Line subtotal must be non-negative"),
+});
+
+export const paymentSchema = z.object({
+  order: z.string().min(1, "Order ID is required"),
+  buyer: z.string().min(1, "Buyer ID is required"),
+  amount: z.number().int().min(0, "Amount must be non-negative"),
+  currency: z.string().default("BDT"),
+  provider: z.string(),
+  providerReference: z.string().optional(),
+  transactionId: z.string().optional(),
+  paymentStatus: z
+    .enum(["pending", "completed", "failed", "refunded"])
+    .optional()
+    .default("pending"),
+  verificationMetadata: z.object({}).optional(),
+});
+
+export const reviewSchema = z.object({
+  product: z.string().min(1, "Product ID is required"),
+  buyer: z.string().min(1, "Buyer ID is required"),
+  rating: z.number().int().min(1, "Rating must be at least 1").max(5, "Rating must not exceed 5"),
+  content: z.string().max(1000, "Content must not exceed 1000 characters"),
+  moderationStatus: z.enum(["pending", "approved", "rejected"]).default("pending"),
+  verifiedPurchase: z.boolean().default(false),
+});
+
+export const registerSchema = z.object({
+  email: z.string().email("Invalid email address"),
+  password: z.string().min(6, "Password must be at least 6 characters"),
+  role: z.enum(["buyer", "seller", "admin"]).default("buyer"),
+}).refine((data) => data.role !== "seller" && data.role !== "admin", {
+  message: "Role must be 'buyer' by default - cannot be set by client",
+  path: ["role"],
+});
+
+export const profileUpdateSchema = z.object({
+  displayName: z.string().optional(),
+});
+
+// Validation middleware
+export function validateBody(schema) {
+  return (req, res, next) => {
+    try {
+      const result = schema.parse({
+        ...req.body,
+        ...req.params,
+        ...req.query,
+      });
+      req.body = result;
+      next();
+    } catch (error) {
+      const errors = error.errors.map((err) => ({
+        path: err.path.join("."),
+        message: err.message,
+      }));
+      res.status(400).json({
+        success: false,
+        message: "Validation failed",
+        errors,
+      });
+    }
+  };
+}
+
+export function validateQueryParams(schema) {
+  return (req, res, next) => {
+    try {
+      const result = schema.parse(req.query);
+      req.query = result;
+      next();
+    } catch (error) {
+      const errors = error.errors.map((err) => ({
+        path: err.path.join("."),
+        message: err.message,
+      }));
+      res.status(400).json({
+        success: false,
+        message: "Invalid query parameters",
+        errors,
+      });
+    }
+  };
+}
+
+export function validateParams(schema) {
+  return (req, res, next) => {
+    try {
+      const result = schema.parse(req.params);
+      req.params = result;
+      next();
+    } catch (error) {
+      const errors = error.errors.map((err) => ({
+        path: err.path.join("."),
+        message: err.message,
+      }));
+      res.status(400).json({
+        success: false,
+        message: "Invalid path parameters",
+        errors,
+      });
+    }
+  };
+}
+
+/**
+ * Validate query parameters using the querySchema.
+ * Returns validated query or throws an error.
+ * @param {object} query - The query object to validate
+ * @returns {object} - Validated query parameters
+ */
+export function validateQuery(query) {
+  try {
+    return querySchema.parse(query);
+  } catch (error) {
+    const errors = error.errors.map((err) => ({
+      path: err.path.join("."),
+      message: err.message,
+    }));
+    throw {
+      status: 400,
+      code: "ERR_VALIDATION",
+      message: "Invalid query parameters",
+      errors,
+    };
+  }
+}
