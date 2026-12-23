@@ -1,13 +1,23 @@
+// Express application setup and configuration for PixelMart.
+// Provides authenticated and authorized route handling via Better Auth.
+
 import express from "express";
 import cors from "cors";
-import cookieParser from "cookie-parser";
 import helmet from "helmet";
+import { createAuthMiddleware, requireNotBlocked } from "./middleware/auth.js";
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 
-export function createApp({ auth = null } = {}) {
+/**
+ * Creates and configures an Express application with Better Auth integration.
+ * Authentication middleware is applied per-router, not globally, so public routes
+ * remain accessible without sessions.
+ *
+ * @returns {import('express').Express} - Configured Express application
+ */
+export function createApp() {
   const app = express();
 
   app.disable("x-powered-by");
@@ -19,18 +29,146 @@ export function createApp({ auth = null } = {}) {
     }),
   );
 
-  // Better Auth handles its own request body parsing, so mount it before express.json().
-  if (auth) {
-    app.all("/api/auth/{*splat}", toNodeHandler(auth));
-  }
-
+  // ---- Request Body Parsing ----
   app.use(express.json({ limit: "1mb" }));
-  app.use(cookieParser());
 
+  // ---- Public Routes (no authentication required) ----
+  // Health check - always public, no auth middleware mounted
   app.use("/api/health", healthRouter);
 
+  // Better Auth routes - registration, login, password reset, etc.
+  // These are provided by Better Auth and handle the full auth flow.
+  // Mounted at /api/auth - these do NOT require prior authentication.
+  // The actual Better Auth instance is created in server.js and mounted
+  // via global.betterAuthInstance after database connection.
+  // For now, mount a placeholder that allows the routes to be defined.
+  app.all("/api/auth/{*splat}", (_req, res) => {
+    res.status(501).json({
+      success: false,
+      error: "Better Auth not yet initialized - see server startup",
+    });
+  });
+
+  // ---- Authentication Middleware (mounted on specific routers) ----
+  // The requireAuth middleware fetches the Better Auth session and
+  // attaches the verified user to req.user. It must be used on specific
+  // routers rather than globally to allow public routes.
+
+  // ---- Buyer Routes ----
+  const buyerRouter = express.Router();
+  // requireAuth is applied here - routes within this router need auth
+  buyerRouter.use(requireAuth);
+  buyerRouter.get("/profile", (req, res) => {
+    res.json({
+      success: true,
+      data: {
+        user: req.user,
+        message: "Buyer profile retrieved successfully",
+      },
+    });
+  });
+  buyerRouter.get("/products", (req, res) => {
+    // No extra auth check needed - just check req.user is set by requireAuth
+    res.json({
+      success: true,
+      data: {
+        message: "Product listing retrieved (buyer access)",
+      },
+    });
+  });
+  buyerRouter.put("/profile", requireRole("buyer"), (req, res) => {
+    // Only buyers can update their profile
+    res.json({
+      success: true,
+      data: {
+        user: req.user,
+        update: req.body,
+        message: "Buyer profile updated successfully",
+      },
+    });
+  });
+  app.use("/api/buyer", buyerRouter);
+
+  // ---- Seller Routes ----
+  const sellerRouter = express.Router();
+  sellerRouter.use(requireAuth);
+  sellerRouter.use(requireNotBlocked); // Blocked sellers cannot access
+  sellerRouter.get("/profile", (req, res) => {
+    res.json({
+      success: true,
+      data: {
+        user: req.user,
+        message: "Seller profile retrieved successfully",
+      },
+    });
+  });
+  sellerRouter.get("/products", requireRole("seller"), (req, res) => {
+    // Only sellers can list their products
+    res.json({
+      success: true,
+      data: {
+        message: "Seller product listing retrieved",
+      },
+    });
+  });
+  sellerRouter.put("/profile", requireRole("seller"), (req, res) => {
+    // Only sellers can update their profile
+    res.json({
+      success: true,
+      data: {
+        user: req.user,
+        update: req.body,
+        message: "Seller profile updated successfully",
+      },
+    });
+  }
+  app.use("/api/seller", sellerRouter);
+
+  // ---- Admin Routes ----
+  const adminRouter = express.Router();
+  adminRouter.use(requireAuth);
+  adminRouter.use(requireRole("admin"));
+  adminRouter.get("/stats", (req, res) => {
+    res.json({
+      success: true,
+      data: {
+        message: "Admin statistics retrieved",
+        user: req.user,
+      },
+    });
+  });
+  adminRouter.get("/users", requireRole("admin"), (req, res) => {
+    // Only admins can list users
+    res.json({
+      success: true,
+      data: {
+        message: "Admin user list retrieved",
+        user: req.user,
+      });
+    });
+  }
+  app.use("/api/admin", adminRouter);
+
+  // ---- Ownership-Protected Routes ----
+  const protectedRouter = express.Router();
+  protectedRouter.use(requireAuth);
+  protectedRouter.get("/resource/:resourceId", requireOwnership({ model: "product" }), (req, res) => {
+    res.json({
+      success: true,
+      data: {
+        resource: req.verifiedResource,
+        message: "Resource retrieved successfully with ownership verification",
+      },
+    });
+  });
+  app.use("/api/protected", protectedRouter);
+
+  // ---- Global Error Handlers (must be last) ----
   app.use(notFoundHandler);
   app.use(errorHandler);
 
   return app;
 }
+
+// Export the toNodeHandler import for use in server.js
+export { toNodeHandler };

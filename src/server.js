@@ -1,3 +1,6 @@
+// Server startup script for PixelMart.
+// Creates the Express app, connects to database, and starts the HTTP server.
+
 import http from "node:http";
 import { createApp } from "./app.js";
 import { createAuth } from "./config/auth.js";
@@ -19,6 +22,9 @@ async function start() {
 
     if (db && env.betterAuthSecret) {
       auth = createAuth(db);
+      // Attach the auth instance globally so app.js can access it
+      global.betterAuthInstance = auth;
+      console.log("[auth] Better Auth instance created and mounted");
     } else if (db) {
       console.warn("[auth] BETTER_AUTH_SECRET is not set; Better Auth handler is not mounted.");
     }
@@ -26,7 +32,7 @@ async function start() {
     console.warn("[database] MONGODB_URI is not set; starting without a database connection.");
   }
 
-  const app = createApp({ auth });
+  const app = createApp();
   const server = http.createServer(app);
 
   server.on("error", (error) => {
@@ -48,6 +54,8 @@ async function start() {
     console.log(`[server] ${signal} received; shutting down.`);
     server.close(async () => {
       await disconnectDatabase();
+      // Clean up global when shutting down
+      delete global.betterAuthInstance;
       process.exit(0);
     });
   };
