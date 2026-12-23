@@ -35,3 +35,40 @@ export function formatPoishaToTaka(poisha) {
 
   return `${taka}.${String(remainder).padStart(2, "0")}`;
 }
+
+/**
+ * Parse a gateway BDT taka amount (string or number, max two decimals) into
+ * integer poisha using string arithmetic only - never floating point.
+ *   "1250.50" -> 125050
+ *   "1250.5"  -> 125050
+ *   "1"       -> 100
+ *
+ * @param {string|number} value - Amount in BDT taka
+ * @returns {number} Amount in BDT poisha (non-negative safe integer)
+ * @throws {Error} If the amount is malformed, negative or unsafe
+ */
+export function parseTakaToPoisha(value) {
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw new Error("Amount must be a string or number in BDT taka");
+  }
+
+  const text = String(value).trim();
+  // Digits only, optional 1-2 decimal places. Rejects signs, exponents, spaces.
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) {
+    throw new Error("Amount must be a non-negative BDT taka value with at most two decimals");
+  }
+
+  const [takaPart, decimalPart = ""] = text.split(".");
+  const taka = Number(takaPart);
+  const paisa = Number(decimalPart.padEnd(2, "0") || "0");
+
+  if (!Number.isSafeInteger(taka) || !Number.isSafeInteger(paisa)) {
+    throw new Error("Amount exceeds safe integer bounds");
+  }
+
+  const poisha = taka * 100 + paisa;
+  if (!Number.isSafeInteger(poisha)) {
+    throw new Error("Amount exceeds safe integer bounds");
+  }
+  return poisha;
+}
