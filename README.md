@@ -2,20 +2,34 @@
 
 Backend repository for the PixelMart digital product marketplace.
 
-**Phase 1 infrastructure is implemented** in this repository. Marketplace business features are intentionally deferred to later phases (see [Remaining Work](#remaining-work-phase-2)). The only public API endpoint currently implemented is the infrastructure health check.
+**Current status:** the marketplace backend is implemented through Phase 6 - authentication and RBAC, products, cart and orders, SSLCOMMERZ payment integration (initiation, validation, callbacks/IPN, idempotent finalization), secure downloads, seller dashboards, AI recommendations, reviews, seller applications and admin management. Real gateway/S3/AI integration remains pending credentials (see the final report).
 
-> **Verification status:** Real MongoDB connectivity and database-backed Better Auth flows require a valid test `MONGODB_URI` (and `BETTER_AUTH_SECRET`). Without one, the server truthfully reports `database: "not_configured"` or `"disconnected"` and the auth handler is not mounted. Phase 2 should not begin until the real database/auth verification passes against a dedicated test database.
+> **Verification status:** Real MongoDB connectivity and database-backed Better Auth flows require a valid test `MONGODB_URI` (and `BETTER_AUTH_SECRET`). Without one, the server truthfully reports `database: "not_configured"` or `"disconnected"` and auth-protected endpoints are unavailable.
 
-## Technology Stack (Phase 1)
+## Implemented Features
+
+- **Authentication**: Better Auth mounted at `/api/auth` (signup, login, logout, session), role-based guards (`buyer`/`seller`/`admin`), blocked-user enforcement, ownership checks.
+- **Products**: seller CRUD (pending approval), admin approval/rejection/suspension, public search/filter/sort/pagination.
+- **Cart & Orders**: buyer cart, multi-vendor order creation with largest-remainder commission allocation, immutable price snapshots.
+- **Payments**: SSLCOMMERZ hosted checkout initiation, Order Validation API verification, success/failure/cancel callbacks, IPN, idempotent finalization inside MongoDB transactions.
+- **Downloads**: buyer-authorized short-lived (≤300 s) presigned S3 URLs for paid order items.
+- **Seller tools**: sales/earnings/overview/product performance/reviews dashboard, secure presigned product uploads.
+- **Reviews**: verified-buyer reviews with moderated visibility and required moderation reasons.
+- **Seller applications**: buyer applications with admin approval that promotes the account role server-side.
+- **Admin**: user management (search/filter/block), restricted role management, read-only payment inspection, seller-application and review moderation.
+- **AI**: OpenAI-compatible recommendation service (backend-only key) with prompt-injection defenses and strict output validation.
+
+## Technology Stack
 
 - **Runtime**: Node.js (`>=20.19.0`) with JavaScript ES Modules
 - **Framework**: Express.js 5 (modular structure, centralized error handling, 404 handling)
-- **Database**: MongoDB with Mongoose ODM (connection only; no application models/collections yet)
-- **Authentication foundation**: Better Auth with the official `@better-auth/mongo-adapter` (`mongodbAdapter(db)`), database-backed default sessions, string user IDs, and server-controlled roles (no auth UI or full RBAC yet)
-- **Security middleware**: Helmet, CORS restricted to the configured client origin(s), JSON parsing, cookie parsing
+- **Database**: MongoDB with Mongoose ODM
+- **Authentication**: Better Auth with the official `@better-auth/mongo-adapter`
+- **Storage**: AWS S3 SDK v3 (private bucket, presigned URLs only)
+- **Payments**: SSLCOMMERZ Hosted Payment Page (BDT, integer poisha)
+- **AI**: OpenAI-compatible Chat Completions via server-side `fetch`
+- **Security middleware**: Helmet, CORS allowlist with credentials, JSON/form parsing
 - **Configuration**: `dotenv` with `.env.example` placeholders (no secrets committed)
-
-Not integrated in Phase 1: SSLCOMMERZ, OpenAI, AWS S3, application Mongoose models, or full authentication endpoints/UI.
 
 ## Architecture Documentation
 
@@ -140,16 +154,60 @@ Copy `.env.example` to `.env` and fill in local values. Secrets are never commit
 | `BETTER_AUTH_SECRET` | Yes (auth foundation) | Server-only random secret for Better Auth |
 | `BETTER_AUTH_URL` | Yes (auth foundation) | Base URL of the server for Better Auth (default `http://localhost:<PORT>`) |
 | `CLIENT_ORIGIN` | Yes | Allowed client origin(s) for CORS and Better Auth trusted origins; comma-separated explicit http(s) origins (wildcards rejected; normalized without trailing slash) |
-| `SERVER_PUBLIC_URL` | Reserved | Public server URL used for callback URLs in Phase 4 |
-| `SSLCOMMERZ_ENV` | Reserved (Phase 4) | `sandbox` first; production/live later |
-| `SSLCOMMERZ_STORE_ID` | Reserved (Phase 4) | Server-only SSLCOMMERZ store ID |
-| `SSLCOMMERZ_STORE_PASSWORD` | Reserved (Phase 4) | Server-only SSLCOMMERZ store password |
-| `OPENAI_API_KEY` | Reserved (Phase 5) | Server-only OpenAI API key (never exposed to frontend) |
-| `OPENAI_MODEL` | Reserved (Phase 5) | Configurable OpenAI model identifier |
-| `AWS_REGION` | Reserved (Phase 3/5) | AWS region for the private S3 bucket |
-| `AWS_S3_BUCKET` | Reserved (Phase 3/5) | Private S3 bucket name |
-| `AWS_ACCESS_KEY_ID` | Reserved (Phase 3/5) | Server-only AWS access key ID |
-| `AWS_SECRET_ACCESS_KEY` | Reserved (Phase 3/5) | Server-only AWS secret access key |
+| `SERVER_PUBLIC_URL` | Optional | Public server URL used for callback URLs |
+| `SSLCOMMERZ_IS_SANDBOX` | Optional | `true` (default) for sandbox, `false` for production |
+| `SSLCOMMERZ_STORE_ID` | Optional | Server-only SSLCOMMERZ store ID |
+| `SSLCOMMERZ_STORE_PASSWORD` | Optional | Server-only SSLCOMMERZ store password |
+| `SSLCOMMERZ_RETURN_URL` / `FAIL_URL` / `CANCEL_URL` / `IPN_URL` | Optional | Backend callback URLs (must be publicly reachable in real use) |
+| `CLIENT_PAYMENT_SUCCESS_URL` / `FAILURE_URL` / `CANCEL_URL` | Optional | Frontend result pages (empty = JSON responses) |
+| `OPENAI_API_KEY` | Optional | Server-only AI provider key (never exposed to frontend) |
+| `OPENAI_MODEL` | Optional | AI model identifier |
+| `OPENAI_BASE_URL` | Optional | OpenAI-compatible base URL (default `https://api.openai.com/v1`) |
+| `AWS_REGION` | Optional | AWS region for the private S3 bucket |
+| `AWS_S3_BUCKET` | Optional | Private S3 bucket name |
+| `AWS_ACCESS_KEY_ID` | Optional | Server-only AWS access key ID |
+| `AWS_SECRET_ACCESS_KEY` | Optional | Server-only AWS secret access key |
+| `AWS_S3_FORCE_PATH_STYLE` | Optional | `true` only for S3-compatible providers requiring path-style URLs |
+
+All SSLCOMMERZ/S3/AI variables are optional: the API starts without them and the related features return `503` until configured.
+
+## Testing
+
+Test scripts run against the configured MongoDB and always use isolated test databases with document-level cleanup (never `dropDatabase()`):
+
+```bash
+npm run check                      # syntax checks
+node test-api-foundation.mjs       # foundation utilities
+node test-auth.mjs                 # auth middleware contracts
+node test-auth-integration.mjs     # real HTTP Better Auth sessions
+node test-commission.mjs           # commission allocation
+node test-payment-model.mjs        # payment schema + unique indexes
+node test-payment-session.mjs      # gateway client + session service
+node test-payment-validation.mjs   # Order Validation API
+node test-payment-finalization.mjs # idempotent finalization
+node test-payment-callbacks.mjs    # success/failure/cancel/IPN
+node test-payment-api.mjs          # initiation API
+node test-download-authorization.mjs
+node test-seller-dashboard.mjs
+node test-recommendation.mjs
+node test-reviews-applications.mjs
+node test-task15-apis.mjs
+node test-task16-features.mjs
+```
+
+Some scripts need `--env-file=.env` to see `MONGODB_URI` (they do not import the config module). Tests that require gateway/S3/AI credentials use mocked HTTP and clearly report that real external integration was not tested.
+
+## Deployment Checklist
+
+1. Provision MongoDB (replica set for transactions) and set `MONGODB_URI`.
+2. Set `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` (HTTPS in production) and `CLIENT_ORIGIN`.
+3. Configure SSLCOMMERZ credentials and publicly reachable HTTPS callback URLs.
+4. Create a **private** S3 bucket (Block Public Access on) and set the AWS variables.
+5. Set `OPENAI_API_KEY`/`OPENAI_MODEL` if AI recommendations are needed.
+6. Run behind HTTPS so Better Auth session cookies use `Secure`.
+7. `npm install && npm start` (or a process manager).
+
+Deployment has not been performed (no hosting account access in this environment).
 
 ## Security Notes
 
