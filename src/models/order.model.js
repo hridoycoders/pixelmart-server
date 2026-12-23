@@ -103,7 +103,10 @@ const orderSchema = new Schema(
 // Indexes for frequently queried fields
 orderSchema.index({ buyer: 1, createdAt: -1 });
 orderSchema.index({ "items.product": 1 });
-orderSchema.index({ "items.seller": 1 });
+// Compound index for seller dashboard/sales queries
+// (seller scope + payment status + newest-first ordering). Its prefix also
+// serves plain "items.seller" queries, so no separate single-field index.
+orderSchema.index({ "items.seller": 1, paymentStatus: 1, createdAt: -1 });
 
 // Validation: ensure financial formula is consistent and allocate commission
 // Promise-style middleware: Mongoose 9 no longer passes a `next` callback.

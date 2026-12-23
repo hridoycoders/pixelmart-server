@@ -192,6 +192,26 @@ export const initiatePaymentSchema = z
   })
   .strict();
 
+// Seller dashboard query validation.
+// Strict: unknown keys (for example a client-supplied sellerId) are rejected.
+export const sellerDashboardSalesQuerySchema = z
+  .object({
+    page: z.string().optional(),
+    limit: z.string().optional(),
+    paymentStatus: z.enum(["pending", "completed", "failed", "refunded"]).optional(),
+    orderStatus: z.enum(["pending", "confirmed", "shipped", "delivered", "cancelled"]).optional(),
+    from: z.coerce.date().optional(),
+    to: z.coerce.date().optional(),
+  })
+  .strict();
+
+export const sellerDashboardPerformanceQuerySchema = z
+  .object({
+    page: z.string().optional(),
+    limit: z.string().optional(),
+  })
+  .strict();
+
 // Validation middleware
 export function validateBody(schema) {
   return (req, res, next) => {

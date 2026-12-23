@@ -23,6 +23,7 @@ import { buyerOrderRouter } from "./routes/buyerOrder.routes.js";
 import { buyerPaymentRouter } from "./routes/payment.routes.js";
 import { paymentCallbackRouter } from "./routes/paymentCallback.routes.js";
 import { sellerOrderRouter } from "./routes/sellerOrder.routes.js";
+import { sellerDashboardRouter } from "./routes/sellerDashboard.routes.js";
 import { adminOrderRouter } from "./routes/adminOrder.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 
@@ -172,6 +173,11 @@ export function createApp() {
   // All seller order routes are mounted under /api/seller/orders
   // Require authentication, seller role, and not-blocked status
   app.use("/api/seller/orders", sellerOrderRouter);
+
+  // ---- Seller Dashboard Routes ----
+  // Sales/earnings statistics under /api/seller/dashboard
+  // Require authentication, seller role, and not-blocked status
+  app.use("/api/seller/dashboard", sellerDashboardRouter);
 
   // ---- Admin Product Routes ----
   // Admin product management - admin only
