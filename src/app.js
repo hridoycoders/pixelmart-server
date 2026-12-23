@@ -14,6 +14,9 @@ import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { productRouter } from "./routes/product.routes.js";
+import { buyerCartRouter } from "./routes/cart.routes.js";
+import { buyerOrderRouter } from "./routes/buyerOrder.routes.js";
+import { sellerOrderRouter } from "./routes/sellerOrder.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 
 /**
@@ -59,11 +62,6 @@ export function createApp() {
     });
   });
 
-  // ---- Authentication Middleware (mounted on specific routers) ----
-  // The requireAuth middleware fetches the Better Auth session and
-  // attaches the verified user to req.user. It must be used on specific
-  // routers rather than globally to allow public routes.
-
   // ---- Buyer Routes ----
   const buyerRouter = express.Router();
   // requireAuth is applied here - routes within this router need auth
@@ -99,6 +97,16 @@ export function createApp() {
   });
   app.use("/api/buyer", buyerRouter);
 
+  // ---- Buyer Cart Routes ----
+  // All cart routes are mounted under /api/buyer/cart
+  // Require authentication, buyer role, and not-blocked status
+  app.use("/api/buyer/cart", buyerCartRouter);
+
+  // ---- Buyer Order Routes ----
+  // All order routes are mounted under /api/buyer/orders
+  // Require authentication, buyer role, and not-blocked status
+  app.use("/api/buyer/orders", buyerOrderRouter);
+
   // ---- Seller Routes ----
   const sellerRouter = express.Router();
   sellerRouter.use(requireAuth);
@@ -112,7 +120,6 @@ export function createApp() {
       },
     });
   });
-  
   sellerRouter.put("/profile", requireRole("seller"), (req, res) => {
     // Only sellers can update their profile
     res.json({
@@ -123,16 +130,17 @@ export function createApp() {
         message: "Seller profile updated successfully",
       },
     });
-  }
+  });
   app.use("/api/seller", sellerRouter);
 
   // ---- Seller Product Routes ----
   // All seller product routes are mounted under /api/seller/products
   app.use("/api/seller/products", productRouter);
 
-  // ---- Public Product Routes ----
-  // Approved products browse - no auth required
-  app.use("/api/products", productRouter);
+  // ---- Seller Order Routes ----
+  // All seller order routes are mounted under /api/seller/orders
+  // Require authentication, seller role, and not-blocked status
+  app.use("/api/seller/orders", sellerOrderRouter);
 
   // ---- Admin Product Routes ----
   // Admin product management - admin only
@@ -158,9 +166,9 @@ export function createApp() {
       data: {
         message: "Admin user list retrieved",
         user: req.user,
-      });
+      },
     });
-  }
+  });
   app.use("/api/admin", adminRouter);
 
   // ---- Ownership-Protected Routes ----

@@ -139,6 +139,37 @@ export const profileUpdateSchema = z.object({
   displayName: z.string().optional(),
 });
 
+// Cart item validation schemas
+export const addCartItemSchema = z.object({
+  productId: z.string().min(1, "Product ID is required"),
+  quantity: z.number().int().min(1, "Quantity must be at least 1").default(1),
+});
+
+export const updateCartItemSchema = z.object({
+  quantity: z.number().int().min(1, "Quantity must be at least 1").optional(),
+});
+
+export const createOrderSchema = z.object({
+  // No client-supplied financial fields; all derived server-side
+  // Only product IDs and quantities are validated
+  items: z.array(z.object({
+    productId: z.string().min(1, "Product ID is required"),
+    quantity: z.number().int().min(1, "Quantity must be at least 1").default(1),
+  })).min(1, "At least one item is required"),
+});
+
+// Order list query validation
+export const orderListQuerySchema = z.object({
+  page: z.string().optional().default("1"),
+  limit: z.string().optional().default("12"),
+  status: z.enum(["pending", "confirmed", "shipped", "delivered", "cancelled"]).optional(),
+});
+
+// Cancel order validation
+export const cancelOrderSchema = z.object({
+  orderStatus: z.enum(["pending"]).optional(),
+});
+
 // Validation middleware
 export function validateBody(schema) {
   return (req, res, next) => {
