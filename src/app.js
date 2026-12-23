@@ -17,6 +17,7 @@ import { productRouter } from "./routes/product.routes.js";
 import { buyerCartRouter } from "./routes/cart.routes.js";
 import { buyerOrderRouter } from "./routes/buyerOrder.routes.js";
 import { sellerOrderRouter } from "./routes/sellerOrder.routes.js";
+import { adminOrderRouter } from "./routes/adminOrder.routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 
 /**
@@ -145,6 +146,11 @@ export function createApp() {
   // ---- Admin Product Routes ----
   // Admin product management - admin only
   app.use("/api/admin/products", productRouter);
+
+  // ---- Admin Order Routes ----
+  // All admin order routes are mounted under /api/admin/orders
+  // Require authentication, admin role, and not-blocked status
+  app.use("/api/admin/orders", adminOrderRouter);
 
   // ---- Admin Routes ----
   const adminRouter = express.Router();
