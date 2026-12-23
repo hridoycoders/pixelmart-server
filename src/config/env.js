@@ -170,6 +170,15 @@ function parseBooleanFlag(value, name, fallback = false) {
   throw new Error(`Invalid ${name}: "${value}". Expected "true" or "false".`);
 }
 
+function parsePositiveInt(value, name, fallback) {
+  if (value === undefined || value === "") return fallback;
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${name}: expected a positive integer.`);
+  }
+  return parsed;
+}
+
 const storageRegion = process.env.AWS_REGION?.trim() || "";
 const storageAccessKeyId = process.env.AWS_ACCESS_KEY_ID?.trim() || "";
 const storageSecretAccessKey = process.env.AWS_SECRET_ACCESS_KEY?.trim() || "";
@@ -182,6 +191,8 @@ const storageConfig = Object.freeze({
   secretAccessKey: storageSecretAccessKey,
   bucket: storageBucket,
   forcePathStyle: parseBooleanFlag(process.env.AWS_S3_FORCE_PATH_STYLE, "AWS_S3_FORCE_PATH_STYLE", false),
+  // Configurable maximum image size for thumbnail/preview uploads (default 5 MB).
+  maxImageBytes: parsePositiveInt(process.env.AWS_S3_MAX_IMAGE_BYTES, "AWS_S3_MAX_IMAGE_BYTES", 5 * 1024 * 1024),
   // Ready only when every required value is present.
   isReady: Boolean(storageRegion && storageAccessKeyId && storageSecretAccessKey && storageBucket),
   toString() {

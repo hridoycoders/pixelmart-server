@@ -6,8 +6,16 @@ import { Product } from "../models/product.model.js";
 import { Category } from "../models/category.model.js";
 import { AppError } from "../utils/AppError.js";
 import { success } from "../utils/ResponseHandler.js";
+import { env } from "../config/env.js";
 import { validateBody, validateQuery } from "../middleware/validation.mjs";
-import { productSchema, productUpdateSchema, sellerProductCreateSchema, productUploadSchema } from "../middleware/validation.mjs";
+import {
+  productSchema,
+  productUpdateSchema,
+  sellerProductCreateSchema,
+  productUploadSchema,
+  productImageUploadSchema,
+  ALLOWED_IMAGE_TYPES,
+} from "../middleware/validation.mjs";
 import { parsePage, parseLimit, calculateSkip, buildMetadata, DEFAULT_PAGE, DEFAULT_LIMIT, MAX_LIMIT } from "../utils/pagination.mjs";
 import { SORT_ALLOWLIST, FILTER_ALLOWLIST, validateSortField, validateSortDirection, validateFilterField } from "../utils/safe-queries.mjs";
 import { getStorageService, isValidObjectKey, MAX_PRESIGNED_URL_EXPIRY_SECONDS } from "../services/storage.service.js";
@@ -72,6 +80,115 @@ export async function createUploadUrl(req, res) {
 }
 
 // ============================================================
+// CREATE IMAGE UPLOAD URL
+// POST /api/seller/products/image-upload-url
+// Seller-only: authorizes a private S3 PUT for a thumbnail or preview image.
+// ============================================================
+
+const IMAGE_CONTENT_TYPES = Object.freeze({
+  jpeg: "image/jpeg",
+  jpg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+});
+
+export async function createImageUploadUrl(req, res) {
+  const sellerId = req.user.id;
+
+  const parsed = productImageUploadSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    const error = new AppError(400, "Validation failed", "ERR_VALIDATION");
+    error.errors = parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }));
+    throw error;
+  }
+
+  const { fileType, fileSize } = parsed.data;
+  const maxBytes = env.storage.maxImageBytes;
+  if (fileSize > maxBytes) {
+    throw new AppError(400, `Image exceeds the ${maxBytes} byte limit`, "ERR_IMAGE_TOO_LARGE");
+  }
+  if (!ALLOWED_IMAGE_TYPES.includes(fileType)) {
+    throw new AppError(400, "Unsupported image type", "ERR_INVALID_IMAGE_TYPE");
+  }
+
+  const contentType = IMAGE_CONTENT_TYPES[fileType];
+  // Server-controlled key under this seller's image prefix.
+  const objectKey = `products/${sellerId}/images/${randomUUID()}.${fileType}`;
+
+  const storage = getStorageService();
+  const upload = await storage.generatePresignedUploadUrl({
+    key: objectKey,
+    contentType,
+    expiresIn: MAX_PRESIGNED_URL_EXPIRY_SECONDS,
+  });
+
+  return success(
+    res,
+    201,
+    {
+      upload: {
+        uploadUrl: upload.url,
+        objectKey: upload.objectKey,
+        contentType: upload.contentType,
+        headers: { "Content-Type": contentType },
+        expiresInSeconds: upload.expiresInSeconds,
+        expiresAt: upload.expiresAt,
+      },
+    },
+    null,
+    "Image upload URL generated"
+  );
+}
+
+/**
+ * Validate seller-owned image keys before attaching them to a product.
+ * Every key must be a well-formed object key under the seller's image
+ * prefix, have an allowed raster extension, and (when storage is available)
+ * exist with an image content type and an acceptable size.
+ *
+ * @param {object} args
+ * @param {string} args.sellerId - Verified session seller ID
+ * @param {string} [args.thumbnailKey]
+ * @param {string[]} [args.previewImageKeys]
+ * @param {object} [args.storage] - Injectable storage (tests); defaults to S3
+ * @returns {Promise<{ thumbnailKey: string|null, previewImageKeys: string[] }>}
+ */
+export async function validateSellerImageKeys({
+  sellerId,
+  thumbnailKey,
+  previewImageKeys = [],
+  storage = getStorageService(),
+}) {
+  const keys = [...(thumbnailKey ? [thumbnailKey] : []), ...previewImageKeys];
+  if (keys.length === 0) {
+    return { thumbnailKey: null, previewImageKeys: [] };
+  }
+
+  const expectedPrefix = `products/${sellerId}/images/`;
+  const maxBytes = env.storage.maxImageBytes;
+
+  for (const key of keys) {
+    if (!isValidObjectKey(key) || !key.startsWith(expectedPrefix)) {
+      throw new AppError(400, "Invalid image reference", "ERR_INVALID_IMAGE_KEY");
+    }
+    const extension = key.split(".").pop()?.toLowerCase() ?? "";
+    if (!ALLOWED_IMAGE_TYPES.includes(extension)) {
+      throw new AppError(400, "Unsupported image type", "ERR_INVALID_IMAGE_TYPE");
+    }
+
+    const metadata = await storage.getPrivateObjectMetadata(key);
+    if (metadata.contentLength !== null && metadata.contentLength > maxBytes) {
+      throw new AppError(400, "Image exceeds the size limit", "ERR_IMAGE_TOO_LARGE");
+    }
+    if (metadata.contentType !== null && !metadata.contentType.startsWith("image/")) {
+      throw new AppError(400, "Stored object is not an image", "ERR_INVALID_IMAGE_TYPE");
+    }
+  }
+
+  return { thumbnailKey: thumbnailKey ?? null, previewImageKeys };
+}
+
+// ============================================================
 // CREATE PRODUCT
 // POST /api/seller/products
 // Requires: authenticated, approved seller, not blocked
@@ -109,6 +226,14 @@ export async function createProduct(req, res) {
     }
   }
 
+  // Image keys (optional): validated as seller-owned private objects before
+  // they can be attached. Requires configured storage to verify metadata.
+  const imageKeys = await validateSellerImageKeys({
+    sellerId,
+    thumbnailKey: data.thumbnailKey,
+    previewImageKeys: data.previewImageKeys ?? [],
+  });
+
   const product = new Product({
     seller: sellerId, // from verified session, NEVER client input
     title: data.title,
@@ -119,6 +244,8 @@ export async function createProduct(req, res) {
     category: data.category,
     tags: data.tags ?? [],
     ...(data.thumbnail ? { thumbnail: data.thumbnail } : {}),
+    thumbnailKey: imageKeys.thumbnailKey,
+    previewImageKeys: imageKeys.previewImageKeys,
     fileId: data.fileId ?? null,
     fileType: data.fileType ?? null,
     fileSize: data.fileSize ?? null,

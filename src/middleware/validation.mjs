@@ -349,6 +349,21 @@ export const productSearchQuerySchema = z
 export const ALLOWED_PRODUCT_FILE_TYPES = ["pdf", "zip", "png", "jpg", "jpeg", "mp3", "mp4", "epub", "txt"];
 export const MAX_PRODUCT_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
 
+// Thumbnail/preview images: raster formats only (SVG is rejected - it can
+// carry scripts and no sanitization pipeline exists).
+export const ALLOWED_IMAGE_TYPES = ["jpeg", "jpg", "png", "webp"];
+export const MAX_PREVIEW_IMAGES = 5;
+const HARD_MAX_IMAGE_BYTES = 10 * 1024 * 1024; // env limit is applied on top
+
+export const productImageUploadSchema = z
+  .object({
+    fileName: z.string().trim().min(1, "File name is required").max(200),
+    fileType: z.enum(ALLOWED_IMAGE_TYPES),
+    fileSize: z.number().int().positive().max(HARD_MAX_IMAGE_BYTES, "Image exceeds the hard size limit"),
+    purpose: z.enum(["thumbnail", "preview"]),
+  })
+  .strict();
+
 export const productUploadSchema = z
   .object({
     fileName: z.string().trim().min(1, "File name is required").max(200),
@@ -367,6 +382,8 @@ export const sellerProductCreateSchema = z
     category: z.string().regex(/^[a-fA-F0-9]{24}$/, "Invalid category ID"),
     tags: z.array(z.string().trim().min(1).max(50)).max(20).optional(),
     thumbnail: z.string().trim().max(500).optional(),
+    thumbnailKey: z.string().trim().max(1024).optional(),
+    previewImageKeys: z.array(z.string().trim().max(1024)).max(MAX_PREVIEW_IMAGES, "Too many preview images").optional(),
     fileId: z.string().trim().max(1024).optional(),
     fileType: z.enum(ALLOWED_PRODUCT_FILE_TYPES).optional(),
     fileSize: z.number().int().positive().max(MAX_PRODUCT_FILE_BYTES).optional(),

@@ -7,6 +7,7 @@ import { Router } from "express";
 import {
   createProduct,
   createUploadUrl,
+  createImageUploadUrl,
   getSellerProducts,
   getSellerProduct,
   updateProduct,
@@ -20,10 +21,12 @@ import {
   reactivateProduct,
 } from "../controllers/product.controller.js";
 import { searchProducts } from "../controllers/productSearch.controller.js";
+import { getProductImages, redirectProductImage } from "../controllers/productImage.controller.js";
 import {
   requireAuth,
   requireNotBlocked,
   requireRole,
+  requireOptionalAuth,
 } from "../middleware/auth.mjs";
 
 // ============================================================
@@ -42,6 +45,13 @@ sellerProductRouter.post(
   "/upload-url",
   requireRole("seller"),
   createUploadUrl,
+);
+
+/** POST /image-upload-url - Authorize a private thumbnail/preview upload */
+sellerProductRouter.post(
+  "/image-upload-url",
+  requireRole("seller"),
+  createImageUploadUrl,
 );
 
 /** POST / - Create a new product (approved sellers only, pending status) */
@@ -88,6 +98,20 @@ export const publicProductRouter = Router();
 publicProductRouter.get(
   "/search",
   searchProducts,
+);
+
+/** GET /:productId/images - Short-lived signed image URLs */
+publicProductRouter.get(
+  "/:productId/images",
+  requireOptionalAuth(),
+  getProductImages,
+);
+
+/** GET /:productId/image/:kind - Redirect to a short-lived signed image URL */
+publicProductRouter.get(
+  "/:productId/image/:kind",
+  requireOptionalAuth(),
+  redirectProductImage,
 );
 
 /** GET / - Browse approved products with pagination, search, filters */

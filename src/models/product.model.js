@@ -64,6 +64,17 @@ const productSchema = new Schema(
       type: String,
       default: "/placeholder-thumbnail.svg",
     },
+    // Private S3 object keys (server-controlled). Only keys are stored -
+    // never presigned URLs. Display happens through short-lived signed URLs.
+    thumbnailKey: {
+      type: String,
+      default: null,
+    },
+    previewImageKeys: [
+      {
+        type: String,
+      },
+    ],
     fileType: {
       type: String,
       default: null,
