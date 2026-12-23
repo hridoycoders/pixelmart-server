@@ -5,9 +5,7 @@
 
 import { Cart } from "../models/cart.model.js";
 import { Product } from "../models/product.model.js";
-import { ApiError } from "../utils/AppError.js";
-import { validateBody, validateQuery } from "./validation.mjs";
-import { productIdSchema } from "./validation.mjs";
+import { AppError } from "../utils/AppError.js";
 import { parsePage, parseLimit, calculateSkip, buildMetadata, DEFAULT_PAGE, DEFAULT_LIMIT, MAX_LIMIT } from "../utils/pagination.mjs";
 import { SORT_ALLOWLIST, validateSortField, validateSortDirection } from "../utils/safe-queries.mjs";
 
@@ -17,14 +15,14 @@ import { SORT_ALLOWLIST, validateSortField, validateSortDirection } from "../uti
 // Return buyer's current cart items with product details
 // ============================================================
 
-export function getBuyerCart(req, res) {
+export async function getBuyerCart(req, res) {
   const buyerId = req.user.id;
 
   let cart;
   try {
     cart = await Cart.findOne({ buyer: buyerId }).lean();
   } catch (error) {
-    throw new ApiError(500, "Database error retrieving cart");
+    throw new AppError(500, "Database error retrieving cart");
   }
 
   if (!cart) {
@@ -69,13 +67,13 @@ export function getBuyerCart(req, res) {
 // Add a product to the buyer's cart
 // ============================================================
 
-export function addCartItem(req, res) {
+export async function addCartItem(req, res) {
   const buyerId = req.user.id;
   const { productId, quantity } = req.body;
 
   // Validate product ID format
   if (!productId) {
-    throw new ApiError(400, "Product ID is required");
+    throw new AppError(400, "Product ID is required");
   }
 
   // Fetch product from MongoDB and verify it is approved and active
@@ -83,16 +81,16 @@ export function addCartItem(req, res) {
   try {
     product = await Product.findById(productId).lean();
   } catch (error) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Rule: Only approved and active products can be added to cart
   if (product.approvalStatus !== "approved" || !product.active) {
-    throw new ApiError(400, "Product cannot be added: not approved or active");
+    throw new AppError(400, "Product cannot be added: not approved or active");
   }
 
   // Rule: Seller cannot purchase their own product
@@ -101,8 +99,8 @@ export function addCartItem(req, res) {
   // Get the seller ID from the product
   const sellerId = product.seller;
 
-  // Update or create cart item
-  let cart = await Cart.findOne({ buyer: buyerId }).lean();
+  // Update or create cart item (no .lean(): the document must be mutable)
+  let cart = await Cart.findOne({ buyer: buyerId });
 
   if (cart) {
     // Check if product already in cart - update quantity instead of duplicate
@@ -177,24 +175,24 @@ export function addCartItem(req, res) {
 // Update quantity of a cart item
 // ============================================================
 
-export function updateCartItem(req, res) {
+export async function updateCartItem(req, res) {
   const buyerId = req.user.id;
   const productId = req.params.productId;
 
   // Validate product ID format
   if (!productId) {
-    throw new ApiError(400, "Product ID is required");
+    throw new AppError(400, "Product ID is required");
   }
 
   let cart;
   try {
     cart = await Cart.findOne({ buyer: buyerId });
   } catch (error) {
-    throw new ApiError(500, "Database error updating cart");
+    throw new AppError(500, "Database error updating cart");
   }
 
   if (!cart) {
-    throw new ApiError(404, "Cart not found");
+    throw new AppError(404, "Cart not found");
   }
 
   // Find the item in the cart
@@ -203,13 +201,13 @@ export function updateCartItem(req, res) {
   );
 
   if (existingItemIndex === -1) {
-    throw new ApiError(404, "Product not found in cart");
+    throw new AppError(404, "Product not found in cart");
   }
 
   // Validate new quantity
   const { quantity } = req.body;
   if (quantity !== undefined && (quantity < 1 || !Number.isInteger(quantity))) {
-    throw new ApiError(400, "Quantity must be at least 1");
+    throw new AppError(400, "Quantity must be at least 1");
   }
 
   // Update quantity or remove if quantity is 0
@@ -254,7 +252,7 @@ export function updateCartItem(req, res) {
 // Remove a specific item from the buyer's cart
 // ============================================================
 
-export function removeCartItem(req, res) {
+export async function removeCartItem(req, res) {
   const buyerId = req.user.id;
   const productId = req.params.productId;
 
@@ -262,11 +260,11 @@ export function removeCartItem(req, res) {
   try {
     cart = await Cart.findOne({ buyer: buyerId });
   } catch (error) {
-    throw new ApiError(500, "Database error removing cart item");
+    throw new AppError(500, "Database error removing cart item");
   }
 
   if (!cart) {
-    throw new ApiError(404, "Cart not found");
+    throw new AppError(404, "Cart not found");
   }
 
   // Find the item in the cart
@@ -275,7 +273,7 @@ export function removeCartItem(req, res) {
   );
 
   if (existingItemIndex === -1) {
-    throw new ApiError(404, "Product not found in cart");
+    throw new AppError(404, "Product not found in cart");
   }
 
   // Remove the item
@@ -314,14 +312,14 @@ export function removeCartItem(req, res) {
 // Clear the authenticated buyer's cart
 // ============================================================
 
-export function clearCart(req, res) {
+export async function clearCart(req, res) {
   const buyerId = req.user.id;
 
   let cart;
   try {
     cart = await Cart.findOneAndDelete({ buyer: buyerId });
   } catch (error) {
-    throw new ApiError(500, "Database error clearing cart");
+    throw new AppError(500, "Database error clearing cart");
   }
 
   if (!cart) {

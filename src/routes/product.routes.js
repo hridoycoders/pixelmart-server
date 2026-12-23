@@ -22,9 +22,6 @@ import {
   requireAuth,
   requireNotBlocked,
   requireRole,
-  requireApprovedSeller,
-  requireAdmin,
-  requireProductOwner,
 } from "../middleware/auth.mjs";
 
 // ============================================================
@@ -41,40 +38,35 @@ sellerProductRouter.use(requireNotBlocked);
 /** POST / - Create a new product (approved sellers only, pending status) */
 sellerProductRouter.post(
   "/",
-  requireApprovedSeller,
+  requireRole("seller"),
   createProduct,
 );
 
 /** GET / - List own products (paginated) */
 sellerProductRouter.get(
   "/",
-  requireAuth,
-  requireApprovedSeller,
+  requireRole("seller"),
   getSellerProducts,
 );
 
-/** GET /:id - Get own product details */
+/** GET /:id - Get own product details (ownership enforced in controller) */
 sellerProductRouter.get(
   "/:id",
-  requireAuth,
-  requireProductOwner,
+  requireRole("seller", "admin"),
   getSellerProduct,
 );
 
-/** PATCH /:id - Update own product */
+/** PATCH /:id - Update own product (ownership enforced in controller) */
 sellerProductRouter.patch(
   "/:id",
-  requireAuth,
-  requireProductOwner,
-  requireNotBlocked,
+  requireRole("seller"),
   updateProduct,
 );
 
-/** DELETE /:id - Soft-delete own product */
+/** DELETE /:id - Soft-delete own product (ownership enforced in controller) */
 sellerProductRouter.delete(
   "/:id",
-  requireAuth,
-  requireProductOwner,
+  requireRole("seller"),
   deleteProduct,
 );
 

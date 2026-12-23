@@ -133,22 +133,27 @@ function isHttpUrl(value) {
  * Validate the SSLCOMMERZ session response.
  * Only a SUCCESS status with a valid GatewayPageURL is accepted.
  *
+ * When rejected, `ambiguous` indicates whether the gateway may still have
+ * created a session (true) or definitively rejected the request (false).
+ *
  * @param {object} response - Parsed gateway response (sanitized)
- * @returns {{ ok: true, gatewayPageURL: string, sessionKey: string } | { ok: false, reason: string }}
+ * @returns {{ ok: true, gatewayPageURL: string, sessionKey: string } | { ok: false, reason: string, ambiguous: boolean }}
  */
 export function validateSessionResponse(response) {
   if (!response || typeof response !== "object") {
-    return { ok: false, reason: "malformed gateway response" };
+    return { ok: false, reason: "malformed gateway response", ambiguous: true };
   }
   if (response.status !== "SUCCESS") {
     const reason =
       typeof response.failedreason === "string" && response.failedreason.trim()
         ? response.failedreason.trim().slice(0, 200)
         : `gateway status ${String(response.status).slice(0, 50)}`;
-    return { ok: false, reason };
+    // The gateway explicitly reported a non-success status: definitive.
+    return { ok: false, reason, ambiguous: false };
   }
   if (!isHttpUrl(response.GatewayPageURL)) {
-    return { ok: false, reason: "missing or invalid GatewayPageURL" };
+    // SUCCESS without a usable URL: a session may exist but cannot be reached.
+    return { ok: false, reason: "missing or invalid GatewayPageURL", ambiguous: true };
   }
   return {
     ok: true,
@@ -263,18 +268,22 @@ export async function initiatePaymentSession(input, deps = {}) {
     gatewayResponse = await client.createSession(params);
   } catch (error) {
     const ambiguous = error?.ambiguous === true;
-    attempt.paymentStatus = "failed";
-    // gateway_status stays "pending": the gateway outcome is unknown for
-    // ambiguous failures. The tran_id is never reused for a new attempt.
-    attempt.failure_reason = ambiguous
-      ? "ambiguous_gateway_timeout_or_network_error"
-      : "gateway_request_failed";
+    if (ambiguous) {
+      // The gateway may have created a session that we never saw.
+      // Do NOT mark the attempt failed: keep it pending/unknown so a later
+      // verified callback or IPN can reconcile it by tran_id. The tran_id is
+      // never reused and the request is never retried automatically.
+      attempt.failure_reason = "ambiguous_gateway_timeout_or_network_error";
+    } else {
+      attempt.paymentStatus = "failed";
+      attempt.failure_reason = "gateway_request_failed";
+    }
     await attempt.save();
 
     throw new AppError(
       502,
       ambiguous
-        ? "Payment gateway did not respond; no payment page was created"
+        ? "Payment gateway did not respond; payment outcome is unconfirmed"
         : "Payment gateway request failed",
       ambiguous ? "ERR_GATEWAY_AMBIGUOUS" : "ERR_GATEWAY_FAILED"
     );
@@ -283,9 +292,15 @@ export async function initiatePaymentSession(input, deps = {}) {
   // 9. Validate the gateway response.
   const validation = validateSessionResponse(gatewayResponse);
   if (!validation.ok) {
-    attempt.paymentStatus = "failed";
-    attempt.gateway_status = "failed";
-    attempt.failure_reason = validation.reason;
+    if (validation.ambiguous) {
+      // A session may exist even though the response was unusable: keep the
+      // attempt pending/unknown for later reconciliation by tran_id.
+      attempt.failure_reason = `ambiguous_${validation.reason}`.slice(0, 200);
+    } else {
+      attempt.paymentStatus = "failed";
+      attempt.gateway_status = "failed";
+      attempt.failure_reason = validation.reason;
+    }
     await attempt.save();
 
     throw new AppError(502, "Payment gateway rejected the session request", "ERR_GATEWAY_SESSION_REJECTED");

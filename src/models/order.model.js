@@ -1,4 +1,5 @@
 import mongoose, { Schema, model } from "mongoose";
+import { allocateCommissionByLargestRemainder } from "../utils/commission-allocation.js";
 
 const orderSchema = new Schema(
   {
@@ -118,10 +119,8 @@ orderSchema.pre("save", function (next) {
     // Calculate overall subtotal
     this.subtotal = this.items.reduce(
       (sum, item) => sum + (item.lineSubtotal || 0),
-      0n
+      0
     );
-    // Ensure subtotal is a Number (not BigInt)
-    this.subtotal = Number(this.subtotal);
   }
 
   // Only allocate commission if we have items and sellerAllocations aren't already set

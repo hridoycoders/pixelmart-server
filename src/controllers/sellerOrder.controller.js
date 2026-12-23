@@ -2,10 +2,8 @@
 // Handles seller order listing and order detail retrieval.
 
 import { Order } from "../models/order.model.js";
-import { ApiError } from "../utils/AppError.js";
-import { requireAuth } from "../middleware/auth.mjs";
-import { requireRole } from "../middleware/auth.mjs";
-import { requireNotBlocked } from "../middleware/auth.mjs";
+import { AppError } from "../utils/AppError.js";
+import { validateFilterField, validateSortField, validateSortDirection } from "../utils/safe-queries.mjs";
 
 // ============================================================
 // LIST SELLER ORDERS
@@ -16,7 +14,7 @@ import { requireNotBlocked } from "../middleware/auth.mjs";
 // - Support pagination and safe status filtering.
 // ============================================================
 
-export function listSellerOrders(req, res) {
+export async function listSellerOrders(req, res) {
   const sellerId = req.user.id;
 
   // Validate query parameters for status filtering
@@ -40,7 +38,7 @@ export function listSellerOrders(req, res) {
   try {
     total = await Order.countDocuments(filter).lean();
   } catch (error) {
-    throw new ApiError(500, "Database error counting seller orders");
+    throw new AppError(500, "Database error counting seller orders");
   }
 
   // Build safe sort
@@ -110,7 +108,7 @@ export function listSellerOrders(req, res) {
 // Return only the current seller's relevant order items and permitted information.
 // ============================================================
 
-export function getSellerOrder(req, res) {
+export async function getSellerOrder(req, res) {
   const sellerId = req.user.id;
   const orderId = req.params.id;
 
@@ -118,18 +116,18 @@ export function getSellerOrder(req, res) {
   try {
     order = await Order.findById(orderId).lean();
   } catch (error) {
-    throw new ApiError(400, "Invalid order ID format");
+    throw new AppError(400, "Invalid order ID format");
   }
 
   if (!order) {
-    throw new ApiError(404, "Order not found");
+    throw new AppError(404, "Order not found");
   }
 
   // Rule: Only the current seller can access - check if any item belongs to this seller
   const hasSellerItems = order.items.some(item => item.seller === sellerId);
 
   if (!hasSellerItems) {
-    throw new ApiError(403, "Access denied: this order does not contain your items");
+    throw new AppError(403, "Access denied: this order does not contain your items");
   }
 
   // Return only the current seller's relevant order items and permitted information

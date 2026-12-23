@@ -236,14 +236,15 @@ export function validateParams(schema) {
 }
 
 /**
- * Validate query parameters using the querySchema.
- * Returns validated query or throws an error.
+ * Validate query parameters using the provided Zod schema.
+ * Returns validated query or throws a structured error.
  * @param {object} query - The query object to validate
+ * @param {import('zod').ZodTypeAny} [schema] - Zod schema (defaults to a passthrough object)
  * @returns {object} - Validated query parameters
  */
-export function validateQuery(query) {
+export function validateQuery(query, schema = z.object({}).passthrough()) {
   try {
-    return querySchema.parse(query);
+    return schema.parse(query);
   } catch (error) {
     const errors = error.errors.map((err) => ({
       path: err.path.join("."),

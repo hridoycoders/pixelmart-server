@@ -1,15 +1,60 @@
 // Buyer order controller for PixelMart.
 // Handles order creation from cart, order listing, order details, and order cancellation.
 
+import mongoose from "mongoose";
 import { Order } from "../models/order.model.js";
 import { Cart } from "../models/cart.model.js";
-import { ApiError } from "../utils/AppError.js";
-import { validateBody, validateQuery } from "./validation.mjs";
-import { createOrderSchema, cancelOrderSchema, orderListQuerySchema } from "./validation.mjs";
+import { AppError } from "../utils/AppError.js";
+import { createOrderSchema, cancelOrderSchema, orderListQuerySchema } from "../middleware/validation.mjs";
 import { parsePage, parseLimit, calculateSkip, buildMetadata, DEFAULT_PAGE, DEFAULT_LIMIT, MAX_LIMIT } from "../utils/pagination.mjs";
 import { SORT_ALLOWLIST, validateSortField, validateSortDirection, validateFilterField } from "../utils/safe-queries.mjs";
 import { allocateCommissionByLargestRemainder } from "../utils/commission-allocation.js";
 import { Product } from "../models/product.model.js";
+
+/**
+ * Build an AppError carrying structured field errors.
+ * @param {Array<{ path: string, message: string }>} errors
+ * @returns {AppError}
+ */
+function buildValidationError(errors) {
+  const error = new AppError(400, "Validation failed", "ERR_VALIDATION");
+  error.errors = errors;
+  return error;
+}
+
+/**
+ * Persist an order inside a MongoDB transaction when the deployment supports
+ * it (replica set / mongos). Falls back to a plain save on standalone servers.
+ * The cart is NOT touched here - callers clear it only after success.
+ *
+ * @param {import('mongoose').Document} order
+ * @returns {Promise<import('mongoose').Document>}
+ */
+async function saveOrderWithOptionalTransaction(order) {
+  const session = await mongoose.startSession();
+  try {
+    try {
+      session.startTransaction();
+      const saved = await order.save({ session });
+      await session.commitTransaction();
+      return saved;
+    } catch (error) {
+      await session.abortTransaction().catch(() => {});
+      const transactionsUnsupported =
+        error?.code === 20 ||
+        /Transaction numbers are only allowed on a replica set member or mongos|Transactions are not supported/i.test(
+          error?.message || ""
+        );
+      if (!transactionsUnsupported) {
+        throw error;
+      }
+      // Standalone MongoDB: retry without a session (no atomicity guarantee).
+      return await order.save();
+    }
+  } finally {
+    session.endSession();
+  }
+}
 
 // ============================================================
 // CREATE ORDER FROM CART
@@ -30,7 +75,7 @@ import { Product } from "../models/product.model.js";
 // 12. Clear the buyer's cart only after successful order creation.
 // ============================================================
 
-export function createBuyerOrder(req, res) {
+export async function createBuyerOrder(req, res) {
   const buyerId = req.user.id;
 
   // Step 1: Validate request - only product IDs and quantities
@@ -42,11 +87,11 @@ export function createBuyerOrder(req, res) {
         path: err.path.join("."),
         message: err.message,
       }));
-      throw new ApiError(400, "Validation failed", errors);
+      throw buildValidationError(errors);
     }
   } catch (error) {
-    if (error instanceof ApiError) throw error;
-    throw new ApiError(400, "Failed to validate order request: " + error.message);
+    if (error instanceof AppError) throw error;
+    throw new AppError(400, "Failed to validate order request: " + error.message);
   }
 
   const validatedBody = result.data;
@@ -56,11 +101,11 @@ export function createBuyerOrder(req, res) {
   try {
     cart = await Cart.findOne({ buyer: buyerId });
   } catch (error) {
-    throw new ApiError(500, "Database error retrieving cart");
+    throw new AppError(500, "Database error retrieving cart");
   }
 
   if (!cart || cart.items.length === 0) {
-    throw new ApiError(400, "Cart is empty; cannot create order from empty cart");
+    throw new AppError(400, "Cart is empty; cannot create order from empty cart");
   }
 
   // Step 3: Re-fetch all products from MongoDB and verify they are approved and active
@@ -70,7 +115,7 @@ export function createBuyerOrder(req, res) {
   try {
     products = await Product.find({ _id: { $in: productIds } }).lean();
   } catch (error) {
-    throw new ApiError(500, "Database error fetching products");
+    throw new AppError(500, "Database error fetching products");
   }
 
   // Build a map of product ID -> product for lookup
@@ -82,15 +127,15 @@ export function createBuyerOrder(req, res) {
   // Step 4: Verify every product is approved and active; prevent unavailable products
   const validItems = [];
   for (const cartItem of cart.items) {
-    const product = productMap.get(cartItem.product);
+    const product = productMap.get(cartItem.product.toString());
 
     if (!product) {
-      throw new ApiError(400, `Product not found in database: ${cartItem.product}`);
+      throw new AppError(400, `Product not found in database: ${cartItem.product}`);
     }
 
     // Rule: Only approved and active products can be ordered
     if (product.approvalStatus !== "approved" || !product.active) {
-      throw new ApiError(400, `Product "${product.title}" cannot be ordered: not approved or active`);
+      throw new AppError(400, `Product "${product.title}" cannot be ordered: not approved or active`);
     }
 
     // Rule: Seller cannot purchase their own product
@@ -127,9 +172,12 @@ export function createBuyerOrder(req, res) {
   }
 
   // Step 6: Calculate all totals on the server (ignore client-supplied prices, seller IDs, commission)
-  const subtotal = sellerItemsMap.reduce((sum, items) => {
-    return items.reduce((itemSum, item) => itemSum + item.lineSubtotal, 0) + sum;
-  }, 0);
+  let subtotal = 0;
+  for (const items of sellerItemsMap.values()) {
+    for (const item of items) {
+      subtotal += item.lineSubtotal;
+    }
+  }
 
   // Rule: platformCommission = Math.floor(subtotal × 0.10)
   const platformCommission = Math.floor(subtotal * 0.10);
@@ -150,19 +198,13 @@ export function createBuyerOrder(req, res) {
   // Allocate commission using largest-remainder utility
   let sellerAllocations;
   try {
-    const allocations = allocateCommissionByLargestRemainder(
+    sellerAllocations = allocateCommissionByLargestRemainder(
       sellerSubtotals,
       platformCommission
     );
-    sellerAllocations = allocations;
   } catch (error) {
-    // If allocation fails, set default values
-    sellerAllocations = sellerSubtotals.map(sellerId => ({
-      sellerId,
-      sellerSubtotal: 0,
-      allocatedCommission: 0,
-      sellerNetEarning: 0,
-    }));
+    // Never fall back to zeroed allocations - that would corrupt seller payouts.
+    throw new AppError(500, "Commission allocation failed: " + error.message, "ERR_COMMISSION_ALLOCATION");
   }
 
   // Build sellerAllocations array for the order
@@ -188,14 +230,14 @@ export function createBuyerOrder(req, res) {
 
   // Step 7: Create order items with immutable price snapshots
   const orderItems = cart.items.map((cartItem) => {
-    const product = productMap.get(cartItem.product);
-    if (!product) throw new ApiError(500, `Product ${cartItem.product} not found during order item creation`);
+    const product = productMap.get(cartItem.product.toString());
+    if (!product) throw new AppError(500, `Product ${cartItem.product} not found during order item creation`);
 
     const lineSubtotal = cartItem.quantity * product.price;
 
     return {
       product: cartItem.product,
-      seller: cartItem.product.seller,
+      seller: product.seller,
       quantity: cartItem.quantity,
       priceSnap: product.price, // Immutable snapshot: price at purchase time
       lineSubtotal: lineSubtotal,
@@ -219,31 +261,17 @@ export function createBuyerOrder(req, res) {
     sellerAllocations: orderSellerAllocations,
   });
 
-  // Step 9: Persist order atomically
+  // Step 9: Persist order atomically where supported, then clear the cart.
   let savedOrder;
   try {
-    const session = await Order.mongoose.startSession();
-    session.startTransaction();
-
-    const saved = await newOrder.save({ session });
-
-    // Step 12: Clear the buyer's cart only after successful order creation
-    await Cart.findOneAndDelete({ buyer: buyerId });
-
-    // Commit transaction
-    await session.commitTransaction();
-    session.endSession();
-
-    savedOrder = saved;
+    savedOrder = await saveOrderWithOptionalTransaction(newOrder);
   } catch (error) {
-    // If transaction fails or is not supported, attempt without transaction but still clear cart
-    try {
-      await Cart.findOneAndDelete({ buyer: buyerId });
-    } catch (clearError) {
-      // Ignore cart clear errors during rollback
-    }
-    throw new ApiError(500, "Failed to create order and persist cart clearing: " + error.message);
+    // Cart is intentionally left intact on failure so the buyer can retry.
+    throw new AppError(500, "Failed to create order: " + error.message, "ERR_ORDER_CREATE_FAILED");
   }
+
+  // Step 12: Clear the buyer's cart only after the order was persisted successfully.
+  await Cart.findOneAndDelete({ buyer: buyerId });
 
   // Return created order
   res.status(201).json({
@@ -280,7 +308,7 @@ export function createBuyerOrder(req, res) {
 // Features: Authenticated Buyer only, pagination, safe sorting, status filter
 // ============================================================
 
-export function listBuyerOrders(req, res) {
+export async function listBuyerOrders(req, res) {
   const buyerId = req.user.id;
 
   // Validate query parameters
@@ -292,11 +320,11 @@ export function listBuyerOrders(req, res) {
         path: err.path.join("."),
         message: err.message,
       }));
-      throw new ApiError(400, "Validation failed", errors);
+      throw buildValidationError(errors);
     }
   } catch (error) {
-    if (error instanceof ApiError) throw error;
-    throw new ApiError(400, "Failed to validate query parameters: " + error.message);
+    if (error instanceof AppError) throw error;
+    throw new AppError(400, "Failed to validate query parameters: " + error.message);
   }
 
   const page = parsePage(queryResult.data.page);
@@ -321,7 +349,7 @@ export function listBuyerOrders(req, res) {
   try {
     total = await Order.countDocuments(filter).lean();
   } catch (error) {
-    throw new ApiError(500, "Database error counting orders");
+    throw new AppError(500, "Database error counting orders");
   }
 
   // Build safe sort
@@ -376,7 +404,7 @@ export function listBuyerOrders(req, res) {
 // Rules: Only the owning Buyer can access. Return item snapshots and financial summary.
 // ============================================================
 
-export function getBuyerOrder(req, res) {
+export async function getBuyerOrder(req, res) {
   const buyerId = req.user.id;
   const orderId = req.params.id;
 
@@ -384,16 +412,16 @@ export function getBuyerOrder(req, res) {
   try {
     order = await Order.findById(orderId).lean();
   } catch (error) {
-    throw new ApiError(400, "Invalid order ID format");
+    throw new AppError(400, "Invalid order ID format");
   }
 
   if (!order) {
-    throw new ApiError(404, "Order not found");
+    throw new AppError(404, "Order not found");
   }
 
   // Rule: Only the owning Buyer can access this order
   if (order.buyer !== buyerId) {
-    throw new ApiError(403, "Access denied: you do not own this order");
+    throw new AppError(403, "Access denied: you do not own this order");
   }
 
   res.json({
@@ -431,7 +459,7 @@ export function getBuyerOrder(req, res) {
 // Never allow cancellation of an already paid order.
 // ============================================================
 
-export function cancelBuyerOrder(req, res) {
+export async function cancelBuyerOrder(req, res) {
   const buyerId = req.user.id;
   const orderId = req.params.id;
 
@@ -444,44 +472,44 @@ export function cancelBuyerOrder(req, res) {
         path: err.path.join("."),
         message: err.message,
       }));
-      throw new ApiError(400, "Validation failed", errors);
+      throw buildValidationError(errors);
     }
   } catch (error) {
-    if (error instanceof ApiError) throw error;
-    throw new ApiError(400, "Failed to validate cancellation: " + error.message);
+    if (error instanceof AppError) throw error;
+    throw new AppError(400, "Failed to validate cancellation: " + error.message);
   }
 
   let order;
   try {
     order = await Order.findById(orderId);
   } catch (error) {
-    throw new ApiError(400, "Invalid order ID format");
+    throw new AppError(400, "Invalid order ID format");
   }
 
   if (!order) {
-    throw new ApiError(404, "Order not found");
+    throw new AppError(404, "Order not found");
   }
 
   // Rule: Only the owning Buyer can cancel
   if (order.buyer !== buyerId) {
-    throw new ApiError(403, "Access denied: you do not own this order");
+    throw new AppError(403, "Access denied: you do not own this order");
   }
 
   // Rule: Only cancelable unpaid orders
   // Payment status "pending" means not yet paid
   if (order.paymentStatus !== "pending") {
-    throw new ApiError(400, "Order cannot be cancelled: order is not in pending payment state (already paid or completed)");
+    throw new AppError(400, "Order cannot be cancelled: order is not in pending payment state (already paid or completed)");
   }
 
   // Rule: Never allow cancellation of an already paid order
   if (order.paymentStatus === "completed") {
-    throw new ApiError(400, "Cannot cancel a completed order");
+    throw new AppError(400, "Cannot cancel a completed order");
   }
 
   // Rule: Never allow cancellation of an already paid order through this endpoint
   // Order status "cancelled" means already cancelled
   if (order.orderStatus === "cancelled") {
-    throw new ApiError(400, "Order has already been cancelled");
+    throw new AppError(400, "Order has already been cancelled");
   }
 
   // Update order status to cancelled
@@ -490,7 +518,7 @@ export function cancelBuyerOrder(req, res) {
     // Keep paymentStatus as pending (it was already pending, and we're just cancelling)
     await order.save();
   } catch (error) {
-    throw new ApiError(500, "Failed to cancel order: " + error.message);
+    throw new AppError(500, "Failed to cancel order: " + error.message);
   }
 
   res.json({

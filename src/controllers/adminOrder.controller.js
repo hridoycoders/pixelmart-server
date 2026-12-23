@@ -2,7 +2,7 @@
 // Handles admin order inspection and status management.
 
 import { Order } from "../models/order.model.js";
-import { ApiError } from "../utils/AppError.js";
+import { AppError } from "../utils/AppError.js";
 import { requireAuth } from "../middleware/auth.mjs";
 import { requireRole } from "../middleware/auth.mjs";
 import { requireNotBlocked } from "../middleware/auth.mjs";
@@ -27,18 +27,18 @@ const VALID_PAYMENT_STATUSES = ["pending", "completed", "failed", "refunded"];
  * Only admin role can access.
  * Never exposes private S3 keys or sensitive buyer data beyond what's needed.
  */
-export function getAdminOrder(req, res) {
+export async function getAdminOrder(req, res) {
   const orderId = req.params.id;
 
   let order;
   try {
     order = await Order.findById(orderId).lean();
   } catch (error) {
-    throw new ApiError(400, "Invalid order ID format");
+    throw new AppError(400, "Invalid order ID format");
   }
 
   if (!order) {
-    throw new ApiError(404, "Order not found");
+    throw new AppError(404, "Order not found");
   }
 
   // Admin can inspect any order - no ownership check needed
@@ -78,24 +78,24 @@ export function getAdminOrder(req, res) {
  * Never marks order paid without payment verification.
  * Never modifies price snapshots or commission allocations.
  */
-export function updateAdminOrderStatus(req, res) {
+export async function updateAdminOrderStatus(req, res) {
   const orderId = req.params.id;
   const { orderStatus } = req.body;
 
   // Validate orderStatus is a valid value
   if (!orderStatus || !VALID_ORDER_STATUSES.includes(orderStatus)) {
-    throw new ApiError(400, "Invalid order status. Allowed: " + VALID_ORDER_STATUSES.join(", "));
+    throw new AppError(400, "Invalid order status. Allowed: " + VALID_ORDER_STATUSES.join(", "));
   }
 
   let order;
   try {
     order = await Order.findById(orderId);
   } catch (error) {
-    throw new ApiError(400, "Invalid order ID format");
+    throw new AppError(400, "Invalid order ID format");
   }
 
   if (!order) {
-    throw new ApiError(404, "Order not found");
+    throw new AppError(404, "Order not found");
   }
 
   // Validate the status transition is legitimate
@@ -103,7 +103,7 @@ export function updateAdminOrderStatus(req, res) {
   const allowedTransitions = VALID_ORDER_STATUS_TRANSITIONS[currentStatus] || [];
 
   if (!allowedTransitions.includes(orderStatus)) {
-    throw new ApiError(400, `Invalid status transition from "${currentStatus}" to "${orderStatus}"`);
+    throw new AppError(400, `Invalid status transition from "${currentStatus}" to "${orderStatus}"`);
   }
 
   // Rule: Never mark an order paid without verified payment evidence
@@ -117,7 +117,7 @@ export function updateAdminOrderStatus(req, res) {
     order.orderStatus = orderStatus;
     await order.save();
   } catch (error) {
-    throw new ApiError(500, "Failed to update order status: " + error.message);
+    throw new AppError(500, "Failed to update order status: " + error.message);
   }
 
   res.json({
@@ -143,7 +143,7 @@ export function updateAdminOrderStatus(req, res) {
  * GET /api/admin/orders
  * Admin lists all orders with pagination and status filtering.
  */
-export function listAdminOrders(req, res) {
+export async function listAdminOrders(req, res) {
   const page = 1; // Default, could add query param parsing
   const limit = 10;
   const skip = (page - 1) * limit;
@@ -164,7 +164,7 @@ export function listAdminOrders(req, res) {
   try {
     total = await Order.countDocuments(filter).lean();
   } catch (error) {
-    throw new ApiError(500, "Database error counting orders");
+    throw new AppError(500, "Database error counting orders");
   }
 
   // Build safe sort

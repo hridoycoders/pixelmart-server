@@ -27,6 +27,19 @@ AppError.statusCodes = {
 };
 
 /**
+ * 404 handler for unmatched routes. Mounted before the error handler.
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ */
+export function notFoundHandler(req, res) {
+  res.status(ERROR_STATUS_CODES.NOT_FOUND).json({
+    success: false,
+    error: `Route not found: ${req.method} ${req.originalUrl}`,
+    code: "ERR_NOT_FOUND",
+  });
+}
+
+/**
  * Error handler middleware for Express.
  * Provides consistent error responses and handles various error types.
  *
@@ -53,19 +66,19 @@ export function errorHandler(error, req, res, _next) {
   }
   // Handle Mongoose duplicate key error
   else if (error.code === 11000) {
-    statusCode = BAD_REQUEST;
+    statusCode = ERROR_STATUS_CODES.BAD_REQUEST;
     code = "ERR_DUPLICATE_KEY";
     message = "Duplicate entry - a record with this value already exists";
   }
   // Handle Mongoose CastObjectId/error (invalid ID format)
   else if (error.name === "CastError") {
-    statusCode = BAD_REQUEST;
+    statusCode = ERROR_STATUS_CODES.BAD_REQUEST;
     code = "ERR_INVALID_ID";
     message = "Invalid resource ID format";
   }
   // Handle validation errors
   else if (error.name === "ValidationError") {
-    statusCode = BAD_REQUEST;
+    statusCode = ERROR_STATUS_CODES.BAD_REQUEST;
     code = "ERR_VALIDATION";
     // Extract the first validation error message
     const validationErrors = {};
@@ -77,13 +90,13 @@ export function errorHandler(error, req, res, _next) {
   }
   // Handle malformed JSON
   else if (error?.type === "entity.parse.failed") {
-    statusCode = BAD_REQUEST;
+    statusCode = ERROR_STATUS_CODES.BAD_REQUEST;
     code = "ERR_INVALID_JSON";
     message = "Malformed JSON request body";
   }
   // Handle payload too large
   else if (error?.type === "entity.too.large") {
-    statusCode = PAYLOAD_TOO_LARGE;
+    statusCode = ERROR_STATUS_CODES.PAYLOAD_TOO_LARGE;
     code = "ERR_PAYLOAD_TOO_LARGE";
     message = "Request body is too large";
   }

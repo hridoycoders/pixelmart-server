@@ -47,8 +47,9 @@ const cartSchema = new Schema(
   { timestamps: true }
 );
 
-// Index for buyer lookup
-cartSchema.index({ buyer: 1 });
+// Note: the unique index on `buyer` is created by the field-level
+// `unique: true` option; no separate schema-level index is declared here
+// (a duplicate declaration triggers a Mongoose duplicate-index warning).
 
 // Validation pre-save: ensure product exists and is approved/active runs at query time
 

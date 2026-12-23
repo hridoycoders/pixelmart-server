@@ -125,11 +125,13 @@ export function createSslcommerzClient({
       }
 
       if (!response.ok) {
-        // 5xx is ambiguous (gateway-side), 4xx is a definitive rejection of the request.
+        // 4xx is a definitive rejection of the request; 5xx/3xx are ambiguous
+        // (the gateway may or may not have processed the request).
+        const definitive = response.status >= 400 && response.status < 500;
         throw new GatewayError(
           "GATEWAY_HTTP_ERROR",
           `SSLCOMMERZ responded with HTTP status ${response.status}`,
-          { ambiguous: response.status >= 500 }
+          { ambiguous: !definitive }
         );
       }
 
@@ -137,11 +139,19 @@ export function createSslcommerzClient({
       try {
         data = await response.json();
       } catch {
-        throw new GatewayError("GATEWAY_INVALID_RESPONSE", "SSLCOMMERZ returned invalid JSON");
+        // The request was sent and a response arrived, but it is unreadable.
+        // The gateway may have created a session: treat as ambiguous.
+        throw new GatewayError("GATEWAY_INVALID_RESPONSE", "SSLCOMMERZ returned invalid JSON", {
+          ambiguous: true,
+        });
       }
 
       if (!data || typeof data !== "object" || Array.isArray(data)) {
-        throw new GatewayError("GATEWAY_INVALID_RESPONSE", "SSLCOMMERZ returned a malformed response");
+        // Same reasoning: a malformed body does not prove the gateway rejected
+        // the request.
+        throw new GatewayError("GATEWAY_INVALID_RESPONSE", "SSLCOMMERZ returned a malformed response", {
+          ambiguous: true,
+        });
       }
 
       // Defense in depth: never propagate echoed credential fields.

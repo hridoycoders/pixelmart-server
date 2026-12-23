@@ -5,15 +5,19 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import {
-  createAuthMiddleware,
+  requireAuth,
   requireNotBlocked,
   requireRole,
   requireOwnership,
-} from "./middleware/auth.js";
+} from "./middleware/auth.mjs";
 import { toNodeHandler } from "better-auth/node";
 import { env } from "./config/env.js";
 import { healthRouter } from "./routes/health.routes.js";
-import { productRouter } from "./routes/product.routes.js";
+import {
+  sellerProductRouter,
+  publicProductRouter,
+  adminProductRouter,
+} from "./routes/product.routes.js";
 import { buyerCartRouter } from "./routes/cart.routes.js";
 import { buyerOrderRouter } from "./routes/buyerOrder.routes.js";
 import { sellerOrderRouter } from "./routes/sellerOrder.routes.js";
@@ -48,7 +52,7 @@ export function createApp() {
 
   // ---- Public Product Routes ----
   // Approved products browse - no auth required
-  app.use("/api/products", productRouter);
+  app.use("/api/products", publicProductRouter);
 
   // Better Auth routes - registration, login, password reset, etc.
   // These are provided by Better Auth and handle the full auth flow.
@@ -136,7 +140,7 @@ export function createApp() {
 
   // ---- Seller Product Routes ----
   // All seller product routes are mounted under /api/seller/products
-  app.use("/api/seller/products", productRouter);
+  app.use("/api/seller/products", sellerProductRouter);
 
   // ---- Seller Order Routes ----
   // All seller order routes are mounted under /api/seller/orders
@@ -145,7 +149,7 @@ export function createApp() {
 
   // ---- Admin Product Routes ----
   // Admin product management - admin only
-  app.use("/api/admin/products", productRouter);
+  app.use("/api/admin/products", adminProductRouter);
 
   // ---- Admin Order Routes ----
   // All admin order routes are mounted under /api/admin/orders

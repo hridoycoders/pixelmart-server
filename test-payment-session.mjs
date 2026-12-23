@@ -151,11 +151,14 @@ assert(
 
 // 12/13/14. Session response validation
 assert(validateSessionResponse({ status: "SUCCESS", GatewayPageURL: "https://sandbox.sslcommerz.com/pay/1", sessionkey: "SK1" }).ok === true, "Successful response with GatewayPageURL accepted");
-assert(validateSessionResponse({ status: "SUCCESS" }).ok === false, "Missing GatewayPageURL rejected");
-assert(validateSessionResponse({ status: "SUCCESS", GatewayPageURL: "javascript:alert(1)" }).ok === false, "Invalid GatewayPageURL protocol rejected");
-assert(validateSessionResponse(null).ok === false && validateSessionResponse({}).ok === false, "Malformed gateway response rejected");
+const missingUrl = validateSessionResponse({ status: "SUCCESS" });
+assert(missingUrl.ok === false && missingUrl.ambiguous === true, "Missing GatewayPageURL rejected as ambiguous (session may exist)");
+const badProtocol = validateSessionResponse({ status: "SUCCESS", GatewayPageURL: "javascript:alert(1)" });
+assert(badProtocol.ok === false && badProtocol.ambiguous === true, "Invalid GatewayPageURL protocol rejected as ambiguous");
+const malformed = validateSessionResponse(null);
+assert(malformed.ok === false && malformed.ambiguous === true, "Malformed gateway response rejected as ambiguous");
 const failedReason = validateSessionResponse({ status: "FAILED", failedreason: "Invalid Store ID" });
-assert(failedReason.ok === false && failedReason.reason === "Invalid Store ID", "Definitive gateway rejection surfaces failedreason");
+assert(failedReason.ok === false && failedReason.reason === "Invalid Store ID" && failedReason.ambiguous === false, "Definitive gateway rejection surfaces failedreason (not ambiguous)");
 
 // Gateway client transport behavior with mocked fetch
 const successFetch = async (url, options) => {
@@ -226,7 +229,23 @@ try {
 } catch (error) {
   badJsonError = error;
 }
-assert(badJsonError?.code === "GATEWAY_INVALID_RESPONSE", "Invalid JSON response rejected");
+assert(
+  badJsonError?.code === "GATEWAY_INVALID_RESPONSE" && badJsonError?.ambiguous === true,
+  "Invalid JSON response rejected as ambiguous (request was sent)"
+);
+
+// Malformed (non-object) JSON payload
+const malformedClient = createSslcommerzClient({ fetchImpl: async () => ({ ok: true, status: 200, json: async () => "not-an-object" }), config: readyConfig });
+let malformedError = null;
+try {
+  await malformedClient.createSession({});
+} catch (error) {
+  malformedError = error;
+}
+assert(
+  malformedError?.code === "GATEWAY_INVALID_RESPONSE" && malformedError?.ambiguous === true,
+  "Malformed gateway payload rejected as ambiguous"
+);
 
 // tran_id generation
 const tranIds = new Set();
@@ -383,7 +402,9 @@ if (dbAvailable) {
     );
     assert((await Order.findById(rejectOrderId).lean()).paymentStatus === "pending", "Rejected attempt does not mark the order paid");
 
-    // 15b. Ambiguous timeout recorded distinctly
+    // 15b. Ambiguous timeout recorded distinctly and never treated as proof
+    // that no gateway session exists: the attempt stays pending/unknown so a
+    // later verified callback or IPN can reconcile it by tran_id.
     const timeoutOrderId = await insertOrder({});
     e = await expectError(
       () => initiatePaymentSession(
@@ -394,20 +415,26 @@ if (dbAvailable) {
     );
     const timeoutAttempt = await Payment.findOne({ order: timeoutOrderId }).lean();
     assert(
-      e !== null && timeoutAttempt?.failure_reason === "ambiguous_gateway_timeout_or_network_error",
-      "Ambiguous timeout distinguished from definitive failure"
+      e !== null &&
+        timeoutAttempt?.failure_reason === "ambiguous_gateway_timeout_or_network_error" &&
+        timeoutAttempt?.paymentStatus === "pending" &&
+        timeoutAttempt?.gateway_status === "pending",
+      "Ambiguous timeout keeps the attempt pending/unknown (never treated as proof no session exists)"
     );
+    assert((await Order.findById(timeoutOrderId).lean()).paymentStatus === "pending", "Ambiguous outcome does not mark the order paid");
 
     // 19b. Store password never in service output or error messages
     const allOutput = JSON.stringify({ result, messages: [e?.message, configError?.message] });
     assert(!allOutput.includes(TEST_PASSWORD), "Store password never appears in service output or error messages");
 
-    // Retry allowed after failure (new attempt, new tran_id)
+    // Retry after a DEFINITIVE failure is allowed and uses a new tran_id.
+    const rejectedTranId = rejectedAttempt.sslcommerz_tran_id;
     const retryResult = await initiatePaymentSession(
-      { buyerId, orderId: timeoutOrderId, customer: validCustomer },
+      { buyerId, orderId: rejectOrderId, customer: validCustomer },
       { config: readyConfig, client: successClient }
     );
-    assert(retryResult.tranId !== result.tranId, "Retry after failure uses a new tran_id (never reused)");
+    assert(retryResult.tranId !== rejectedTranId, "Retry after definitive failure uses a new tran_id (never reused)");
+    assert((await Payment.countDocuments({ order: rejectOrderId })) === 2, "Multiple payment attempts for one order are preserved");
 
     await Payment.deleteMany({});
     await Order.deleteMany({});

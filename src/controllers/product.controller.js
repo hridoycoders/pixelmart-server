@@ -2,9 +2,9 @@
 // Handles seller product creation, public browsing, and admin management.
 
 import { Product } from "../models/product.model.js";
-import { ApiError } from "../utils/AppError.js";
+import { AppError } from "../utils/AppError.js";
 import { validateBody, validateQuery } from "../middleware/validation.mjs";
-import { productSchema, productUpdateSchema, productApproveSchema, productRejectSchema } from "../middleware/validation.mjs";
+import { productSchema, productUpdateSchema } from "../middleware/validation.mjs";
 import { parsePage, parseLimit, calculateSkip, buildMetadata, DEFAULT_PAGE, DEFAULT_LIMIT, MAX_LIMIT } from "../utils/pagination.mjs";
 import { SORT_ALLOWLIST, FILTER_ALLOWLIST, validateSortField, validateSortDirection, validateFilterField } from "../utils/safe-queries.mjs";
 
@@ -15,7 +15,7 @@ import { SORT_ALLOWLIST, FILTER_ALLOWLIST, validateSortField, validateSortDirect
 // Sets: seller from session, approvalStatus="pending"
 // ============================================================
 
-export function createProduct(req, res) {
+export async function createProduct(req, res) {
   // req.user is set by requireAuth + requireApprovedSeller
   // req.user.id is the Better Auth string user ID (seller ID)
 
@@ -29,19 +29,19 @@ export function createProduct(req, res) {
     price: Number(price),
     discountPrice: discountPrice !== undefined ? Number(discountPrice) : null,
     category,
-    tags: tags ? tags.trim().split(","").map(t => t.trim()).filter(t => t) : [],
+    tags: tags ? tags.trim().split(",").map(t => t.trim()).filter(t => t) : [],
     approvalStatus: "pending",   // NEW products always start pending
     active: true,
   });
 
   // Validate price is safe integer
   if (!Number.isInteger(product.price) || product.price < 0) {
-    throw new ApiError(400, "Price must be a non-negative safe integer in BDT poisha");
+    throw new AppError(400, "Price must be a non-negative safe integer in BDT poisha");
   }
 
   // Validate discountPrice if provided
   if (product.discountPrice !== null && (!Number.isInteger(product.discountPrice) || product.discountPrice < 0)) {
-    throw new ApiError(400, "Discount price must be a non-negative safe integer in BDT poisha");
+    throw new AppError(400, "Discount price must be a non-negative safe integer in BDT poisha");
   }
 
   // Validate category exists in Category model
@@ -76,8 +76,8 @@ export function createProduct(req, res) {
       });
     })
     .catch(error => {
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(500, "Failed to create product: " + error.message);
+      if (error instanceof AppError) throw error;
+      throw new AppError(500, "Failed to create product: " + error.message);
     });
 }
 
@@ -87,7 +87,7 @@ export function createProduct(req, res) {
 // Return only current seller's products with pagination
 // ============================================================
 
-export function getSellerProducts(req, res) {
+export async function getSellerProducts(req, res) {
   const page = parsePage(req.query.page);
   const limit = parseLimit(req.query.limit);
   const skip = calculateSkip(page, limit);
@@ -100,7 +100,7 @@ export function getSellerProducts(req, res) {
   try {
     total = await Product.countDocuments(filter).lean();
   } catch (e) {
-    throw new ApiError(500, "Database error counting products");
+    throw new AppError(500, "Database error counting products");
   }
 
   // Build safe sort
@@ -148,7 +148,7 @@ export function getSellerProducts(req, res) {
 // Only owner or authorized admin can access.
 // ============================================================
 
-export function getSellerProduct(req, res) {
+export async function getSellerProduct(req, res) {
   const productId = req.params.id;
 
   // Find product by ID - we need to check ownership
@@ -156,11 +156,11 @@ export function getSellerProduct(req, res) {
   try {
     product = await Product.findById(productId).lean();
   } catch (e) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Check ownership: seller must match OR user must be admin
@@ -168,7 +168,7 @@ export function getSellerProduct(req, res) {
   const isAdmin = req.user.role === "admin";
 
   if (!isOwner && !isAdmin) {
-    throw new ApiError(403, "Access denied: you do not own this product");
+    throw new AppError(403, "Access denied: you do not own this product");
   }
 
   // If seller, show product details; if admin, show full details
@@ -205,7 +205,7 @@ export function getSellerProduct(req, res) {
 // Verify ownership. Never allow seller to modify sellerId or approval status.
 // ============================================================
 
-export function updateProduct(req, res) {
+export async function updateProduct(req, res) {
   const productId = req.params.id;
 
   // Find product first to check ownership
@@ -213,16 +213,16 @@ export function updateProduct(req, res) {
   try {
     product = await Product.findById(productId);
   } catch (e) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Check ownership
   if (product.seller !== req.user.id) {
-    throw new ApiError(403, "Access denied: you do not own this product");
+    throw new AppError(403, "Access denied: you do not own this product");
   }
 
   // Validate update fields using Zod schema
@@ -233,7 +233,9 @@ export function updateProduct(req, res) {
       path: err.path.join("."),
       message: err.message,
     }));
-    throw new ApiError(400, "Validation failed", errors);
+    const validationError = new AppError(400, "Validation failed", "ERR_VALIDATION");
+    validationError.errors = errors;
+    throw validationError;
   }
 
   const validatedData = result.data;
@@ -263,7 +265,7 @@ export function updateProduct(req, res) {
     ).lean();
 
     if (!updated) {
-      throw new ApiError(404, "Product not found");
+      throw new AppError(404, "Product not found");
     }
 
     res.json({
@@ -288,8 +290,8 @@ export function updateProduct(req, res) {
       }
     });
   } catch (error) {
-    if (error instanceof ApiError) throw error;
-    throw new ApiError(500, "Failed to update product: " + error.message);
+    if (error instanceof AppError) throw error;
+    throw new AppError(500, "Failed to update product: " + error.message);
   }
 }
 
@@ -299,7 +301,7 @@ export function updateProduct(req, res) {
 // Verify ownership. Soft deletion preferred.
 // ============================================================
 
-export function deleteProduct(req, res) {
+export async function deleteProduct(req, res) {
   const productId = req.params.id;
 
   // Find product first
@@ -307,16 +309,16 @@ export function deleteProduct(req, res) {
   try {
     product = await Product.findById(productId);
   } catch (e) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Check ownership
   if (product.seller !== req.user.id) {
-    throw new ApiError(403, "Access denied: you do not own this product");
+    throw new AppError(403, "Access denied: you do not own this product");
   }
 
   // Soft deletion: mark as inactive instead of removing
@@ -338,7 +340,7 @@ export function deleteProduct(req, res) {
       }
     });
   } catch (error) {
-    throw new ApiError(500, "Failed to deactivate product: " + error.message);
+    throw new AppError(500, "Failed to deactivate product: " + error.message);
   }
 }
 
@@ -347,7 +349,7 @@ export function deleteProduct(req, res) {
 // ============================================================
 
 /** GET /api/products */
-export function getPublicProducts(req, res) {
+export async function getPublicProducts(req, res) {
   const page = parsePage(req.query.page);
   const limit = parseLimit(req.query.limit);
   const skip = calculateSkip(page, limit);
@@ -360,7 +362,7 @@ export function getPublicProducts(req, res) {
   try {
     total = await Product.countDocuments(filter).lean();
   } catch (e) {
-    throw new ApiError(500, "Database error counting products");
+    throw new AppError(500, "Database error counting products");
   }
 
   // Build safe sort
@@ -395,7 +397,7 @@ export function getPublicProducts(req, res) {
     try {
       const minPrice = Number(req.query.minPrice);
       if (!Number.isInteger(minPrice) || minPrice < 0) {
-        throw new ApiError(400, "Invalid minPrice");
+        throw new AppError(400, "Invalid minPrice");
       }
       priceFilter.price = { ...priceFilter.price, $gte: minPrice };
     } catch (e) {
@@ -406,7 +408,7 @@ export function getPublicProducts(req, res) {
     try {
       const maxPrice = Number(req.query.maxPrice);
       if (!Number.isInteger(maxPrice) || maxPrice < 0) {
-        throw new ApiError(400, "Invalid maxPrice");
+        throw new AppError(400, "Invalid maxPrice");
       }
       priceFilter.price = { ...priceFilter.price, $lte: maxPrice };
     } catch (e) {
@@ -448,23 +450,23 @@ export function getPublicProducts(req, res) {
 }
 
 /** GET /api/products/:id */
-export function getPublicProduct(req, res) {
+export async function getPublicProduct(req, res) {
   const productId = req.params.id;
 
   let product;
   try {
     product = await Product.findById(productId).lean();
   } catch (e) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Only show products that are approved AND active
   if (product.approvalStatus !== "approved" || !product.active) {
-    throw new ApiError(404, "Product not publicly available");
+    throw new AppError(404, "Product not publicly available");
   }
 
   // Return safe public fields only
@@ -500,7 +502,7 @@ export function getPublicProduct(req, res) {
 // ============================================================
 
 /** GET /api/admin/products */
-export function listAdminProducts(req, res) {
+export async function listAdminProducts(req, res) {
   const page = parsePage(req.query.page);
   const limit = parseLimit(req.query.limit);
   const skip = calculateSkip(page, limit);
@@ -523,7 +525,7 @@ export function listAdminProducts(req, res) {
   try {
     total = await Product.countDocuments(filter).lean();
   } catch (e) {
-    throw new ApiError(500, "Database error counting products");
+    throw new AppError(500, "Database error counting products");
   }
 
   // Build safe sort
@@ -563,18 +565,18 @@ export function listAdminProducts(req, res) {
 }
 
 /** PATCH /api/admin/products/:id/approve */
-export function approveProduct(req, res) {
+export async function approveProduct(req, res) {
   const productId = req.params.id;
 
   let product;
   try {
     product = await Product.findById(productId);
   } catch (e) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Update approval status to "approved"
@@ -598,23 +600,23 @@ export function approveProduct(req, res) {
       }
     });
   } catch (error) {
-    throw new ApiError(500, "Failed to approve product: " + error.message);
+    throw new AppError(500, "Failed to approve product: " + error.message);
   }
 }
 
 /** PATCH /api/admin/products/:id/reject */
-export function rejectProduct(req, res) {
+export async function rejectProduct(req, res) {
   const productId = req.params.id;
 
   let product;
   try {
     product = await Product.findById(productId);
   } catch (e) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Rule: "Require a meaningful rejection reason"
@@ -641,23 +643,23 @@ export function rejectProduct(req, res) {
       }
     });
   } catch (error) {
-    throw new ApiError(500, "Failed to reject product: " + error.message);
+    throw new AppError(500, "Failed to reject product: " + error.message);
   }
 }
 
 /** PATCH /api/admin/products/:id/suspend */
-export function suspendProduct(req, res) {
+export async function suspendProduct(req, res) {
   const productId = req.params.id;
 
   let product;
   try {
     product = await Product.findById(productId);
   } catch (e) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Suspend = mark as inactive
@@ -681,23 +683,23 @@ export function suspendProduct(req, res) {
       }
     });
   } catch (error) {
-    throw new ApiError(500, "Failed to suspend product: " + error.message);
+    throw new AppError(500, "Failed to suspend product: " + error.message);
   }
 }
 
 /** PATCH /api/admin/products/:id/reactivate */
-export function reactivateProduct(req, res) {
+export async function reactivateProduct(req, res) {
   const productId = req.params.id;
 
   let product;
   try {
     product = await Product.findById(productId);
   } catch (e) {
-    throw new ApiError(400, "Invalid product ID format");
+    throw new AppError(400, "Invalid product ID format");
   }
 
   if (!product) {
-    throw new ApiError(404, "Product not found");
+    throw new AppError(404, "Product not found");
   }
 
   // Reactivate = mark as active
@@ -721,6 +723,6 @@ export function reactivateProduct(req, res) {
       }
     });
   } catch (error) {
-    throw new ApiError(500, "Failed to reactivate product: " + error.message);
+    throw new AppError(500, "Failed to reactivate product: " + error.message);
   }
 }
