@@ -40,13 +40,47 @@ const paymentSchema = new Schema(
       of: String,
       default: {},
     },
+
+    // SSLCOMMERZ gateway fields
+    gateway: {
+      type: String,
+      enum: ["sslcommerz"],
+      default: "sslcommerz",
+    },
+    sslcommerz_tran_id: {
+      type: String,
+      sparse: true,
+    },
+    sslcommerz_session_key: {
+      type: String,
+    },
+    gateway_status: {
+      type: String,
+      enum: ["pending", "completed", "failed", "refunded"],
+      default: "pending",
+    },
+    gateway_response_reference: {
+      type: String,
+    },
+    failure_reason: {
+      type: String,
+    },
+    verified_at: {
+      type: Date,
+    },
   },
   { timestamps: true }
 );
 
-// Index for transaction ID uniqueness
+// Index for transaction ID uniqueness (only when present)
 paymentSchema.index({ transactionId: 1 }, { sparse: true });
 
 // Index for order and buyer queries
 paymentSchema.index({ order: 1 });
 paymentSchema.index({ buyer: 1, createdAt: -1 });
+
+// Index for gateway transaction lookup (sparse allows multiple failed attempts before success)
+paymentSchema.index({ sslcommerz_tran_id: 1 }, { sparse: true });
+
+// Export the mongoose model
+export const Payment = model("Payment", paymentSchema);
