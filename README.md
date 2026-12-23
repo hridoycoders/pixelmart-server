@@ -209,6 +209,35 @@ Some scripts need `--env-file=.env` to see `MONGODB_URI` (they do not import the
 
 Deployment has not been performed (no hosting account access in this environment).
 
+## Private S3 Setup (product files and images)
+
+All objects (digital product files, thumbnails, preview images) are stored in **one private bucket**. Only object keys are stored in MongoDB; the API issues short-lived presigned URLs (downloads <= 300 s, image display 120 s, uploads <= 300 s).
+
+Required variables: `AWS_REGION`, `AWS_S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; optional `AWS_S3_FORCE_PATH_STYLE` and `AWS_S3_MAX_IMAGE_BYTES` (default 5 MB).
+
+Supported images: JPEG, PNG, WebP (SVG is rejected). Preview images are limited to 5 per product.
+
+Bucket requirements:
+
+1. **Block all public access** (no public ACLs, no public bucket policy).
+2. Minimal IAM policy for the API user: `s3:PutObject`, `s3:GetObject`, `s3:HeadObject` on `arn:aws:s3:::<bucket>/products/*`.
+3. **CORS** for browser `PUT` uploads and image `GET`s (adjust origins):
+   ```json
+   [{
+     "AllowedOrigins": ["http://localhost:3000", "https://your-frontend.example.com"],
+     "AllowedMethods": ["GET", "PUT", "HEAD"],
+     "AllowedHeaders": ["Content-Type"],
+     "ExposeHeaders": ["ETag"],
+     "MaxAgeSeconds": 3000
+   }]
+   ```
+
+Upload flow: `POST /api/seller/products/image-upload-url` (seller) -> presigned PUT to `products/<sellerId>/images/<uuid>.<ext>` -> the seller's product creation sends only the object key, which the API re-validates (prefix, extension, HeadObject metadata: content type/size) before storing it.
+
+Display flow: `GET /api/products/:productId/image/:kind` (public for approved products, owner for any status) redirects to a fresh signed URL; `GET /api/products/:productId/images` returns signed thumbnail/preview URLs with expiry. Keys are never accepted from the client.
+
+Local testing without AWS: the image test suite uses fake credentials and computes signatures offline; a real S3 upload/download is only possible with real credentials.
+
 ## Security Notes
 
 - `.env`, `.env.*` (except `.env.example`), dependencies, build output, coverage, logs, and IDE files are Git-ignored.
