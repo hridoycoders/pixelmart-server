@@ -23,6 +23,11 @@ import { buyerCartRouter } from "./routes/cart.routes.js";
 import { buyerOrderRouter } from "./routes/buyerOrder.routes.js";
 import { buyerPaymentRouter } from "./routes/payment.routes.js";
 import { paymentCallbackRouter } from "./routes/paymentCallback.routes.js";
+import { publicReviewRouter, buyerReviewRouter, adminReviewRouter } from "./routes/review.routes.js";
+import {
+  buyerSellerApplicationRouter,
+  adminSellerApplicationRouter,
+} from "./routes/sellerApplication.routes.js";
 import { sellerOrderRouter } from "./routes/sellerOrder.routes.js";
 import { sellerDashboardRouter } from "./routes/sellerDashboard.routes.js";
 import { adminOrderRouter } from "./routes/adminOrder.routes.js";
@@ -85,6 +90,8 @@ export function createApp() {
   // AI recommendations are mounted first so /recommendations is not
   // captured by the generic /:id product route.
   app.use("/api/products", recommendationRouter);
+  // Public product reviews (approved only): /api/products/:productId/reviews
+  app.use("/api/products", publicReviewRouter);
   // Approved products browse - no auth required
   app.use("/api/products", publicProductRouter);
 
@@ -143,6 +150,14 @@ export function createApp() {
   // Require authentication, buyer role, and not-blocked status
   app.use("/api/buyer/payments", buyerPaymentRouter);
 
+  // ---- Buyer Review Routes ----
+  // Mounted under /api/buyer/reviews (buyer role, not blocked)
+  app.use("/api/buyer/reviews", buyerReviewRouter);
+
+  // ---- Buyer Seller Application Routes ----
+  // Mounted under /api/buyer/seller-applications (buyer role, not blocked)
+  app.use("/api/buyer/seller-applications", buyerSellerApplicationRouter);
+
   // ---- Seller Routes ----
   const sellerRouter = express.Router();
   sellerRouter.use(requireAuth());
@@ -186,6 +201,14 @@ export function createApp() {
   // ---- Admin Product Routes ----
   // Admin product management - admin only
   app.use("/api/admin/products", adminProductRouter);
+
+  // ---- Admin Review Routes ----
+  // Moderation under /api/admin/reviews (admin role)
+  app.use("/api/admin/reviews", adminReviewRouter);
+
+  // ---- Admin Seller Application Routes ----
+  // /api/admin/seller-applications (admin role)
+  app.use("/api/admin/seller-applications", adminSellerApplicationRouter);
 
   // ---- Admin Order Routes ----
   // All admin order routes are mounted under /api/admin/orders

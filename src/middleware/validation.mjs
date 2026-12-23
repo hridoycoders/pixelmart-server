@@ -219,6 +219,74 @@ export const recommendationQuerySchema = z
   })
   .strict();
 
+// ---- Reviews ----
+export const createReviewSchema = z
+  .object({
+    productId: z.string().regex(/^[a-fA-F0-9]{24}$/, "Invalid product ID"),
+    rating: z.number().int().min(1, "Rating must be at least 1").max(5, "Rating must not exceed 5"),
+    content: z.string().trim().min(3, "Review must be at least 3 characters").max(1000, "Review must not exceed 1000 characters"),
+  })
+  .strict();
+
+export const updateReviewSchema = z
+  .object({
+    rating: z.number().int().min(1).max(5).optional(),
+    content: z.string().trim().min(3).max(1000).optional(),
+  })
+  .strict()
+  .refine((data) => data.rating !== undefined || data.content !== undefined, {
+    message: "Provide rating or content to update",
+  });
+
+export const moderateReviewSchema = z
+  .object({
+    moderationStatus: z.enum(["pending", "approved", "rejected"]),
+  })
+  .strict();
+
+export const reviewListQuerySchema = z
+  .object({
+    page: z.string().optional(),
+    limit: z.string().optional(),
+  })
+  .strict();
+
+export const adminReviewQuerySchema = z
+  .object({
+    page: z.string().optional(),
+    limit: z.string().optional(),
+    moderationStatus: z.enum(["pending", "approved", "rejected"]).optional(),
+    productId: z.string().regex(/^[a-fA-F0-9]{24}$/).optional(),
+  })
+  .strict();
+
+// ---- Seller applications ----
+export const sellerApplicationSchema = z
+  .object({
+    storeName: z.string().trim().min(2, "Store name must be at least 2 characters").max(100),
+    storeDescription: z.string().trim().min(10, "Store description must be at least 10 characters").max(2000),
+  })
+  .strict();
+
+export const sellerApplicationListQuerySchema = z
+  .object({
+    page: z.string().optional(),
+    limit: z.string().optional(),
+    status: z.enum(["pending", "approved", "rejected"]).optional(),
+  })
+  .strict();
+
+export const sellerApplicationModerateSchema = z
+  .object({
+    action: z.enum(["approve", "reject"]),
+    rejectionReason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict()
+  .refine((data) => data.action !== "reject" || (data.rejectionReason && data.rejectionReason.length >= 3), {
+    message: "A rejection reason is required when rejecting",
+    path: ["rejectionReason"],
+  });
+
 // Validation middleware
 export function validateBody(schema) {
   return (req, res, next) => {

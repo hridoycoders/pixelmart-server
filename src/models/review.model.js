@@ -39,3 +39,11 @@ const reviewSchema = new Schema(
 reviewSchema.index({ product: 1, createdAt: -1 });
 reviewSchema.index({ buyer: 1, createdAt: -1 });
 reviewSchema.index({ moderationStatus: 1 });
+
+// One review per buyer per product (database-enforced).
+reviewSchema.index({ product: 1, buyer: 1 }, { unique: true });
+
+// Public listing: approved reviews for a product, newest first.
+reviewSchema.index({ product: 1, moderationStatus: 1, createdAt: -1 });
+
+export const Review = model("Review", reviewSchema);
