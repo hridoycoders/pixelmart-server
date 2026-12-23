@@ -15,6 +15,7 @@ import { env } from "./config/env.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { recommendationRouter } from "./routes/recommendation.routes.js";
 import { publicCategoryRouter } from "./routes/category.routes.js";
+import { discoveryRouter } from "./routes/discovery.routes.js";
 import { getProfile, updateProfile } from "./controllers/profile.controller.js";
 import {
   sellerProductRouter,
@@ -92,6 +93,8 @@ export function createApp() {
   // ---- Public Product Routes ----
   // Categories for product filtering.
   app.use("/api/categories", publicCategoryRouter);
+  // Homepage discovery data (featured creators, recent reviews).
+  app.use("/api/discovery", discoveryRouter);
   // AI recommendations are mounted first so /recommendations is not
   // captured by the generic /:id product route.
   app.use("/api/products", recommendationRouter);
