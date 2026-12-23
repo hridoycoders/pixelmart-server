@@ -186,7 +186,9 @@ if (dbAvailable) {
 
     await Payment.deleteMany({});
   } finally {
-    await mongoose.connection.dropDatabase();
+    // Restricted MongoDB deployments (e.g. Atlas shared tiers) may not allow
+    // dropDatabase; deleting the test documents is sufficient and safe.
+    await Payment.deleteMany({}).catch(() => {});
     await mongoose.disconnect();
   }
 }
