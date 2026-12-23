@@ -17,7 +17,7 @@ import { requireRole, requireNotBlocked } from "./src/middleware/auth.mjs";
 
 const { env } = await import("./src/config/env.js");
 const { isValidObjectKey } = await import("./src/services/storage.service.js");
-const { createImageUploadUrl, validateSellerImageKeys } = await import("./src/controllers/product.controller.js");
+const { createImageUploadUrl, validateSellerImageKeys, updateProduct, cleanupRemovedImageKeys, setImageStorageForTests } = await import("./src/controllers/product.controller.js");
 const { redirectProductImage, getProductImages, IMAGE_URL_EXPIRY_SECONDS } = await import("./src/controllers/productImage.controller.js");
 
 let passed = 0;
@@ -249,6 +249,147 @@ if (dbAvailable) {
       },
     });
     assert(!redactedImages.includes(`products/${SELLER}`) && !redactedImages.includes("thumbnailKey"), "Images response exposes no raw object keys outside the signed URLs");
+
+    // ============================================================
+    section = "E";
+    console.log("\n=== E. Existing product image editing ===");
+
+    let metadataBehavior = "valid";
+    let deleteBehavior = "ok";
+    const deletedKeys = [];
+    setImageStorageForTests({
+      async getPrivateObjectMetadata() {
+        if (metadataBehavior === "missing") throw new AppError(502, "Could not read the stored file", "ERR_STORAGE_READ_FAILED");
+        if (metadataBehavior === "wrong-mime") return { contentLength: 100, contentType: "text/html", etag: null };
+        if (metadataBehavior === "oversized") return { contentLength: 50 * 1024 * 1024, contentType: "image/png", etag: null };
+        return { contentLength: 1024, contentType: "image/png", etag: null };
+      },
+      async deletePrivateObject(key) {
+        if (deleteBehavior === "fail") throw new AppError(502, "Could not delete the stored object", "ERR_STORAGE_DELETE_FAILED");
+        deletedKeys.push(key);
+        return { deleted: true };
+      },
+    });
+
+    async function insertOwnedProduct(overrides = {}) {
+      const _id = new mongoose.Types.ObjectId();
+      await Product.collection.insertOne({
+        _id,
+        seller: SELLER,
+        title: "Editable Product",
+        shortDescription: "x",
+        description: "Editable product description",
+        price: 1000,
+        category: new mongoose.Types.ObjectId(),
+        tags: [],
+        thumbnail: "/placeholder-thumbnail.svg",
+        thumbnailKey: `products/${SELLER}/images/old-thumb.png`,
+        previewImageKeys: [`products/${SELLER}/images/p-old-1.png`, `products/${SELLER}/images/p-old-2.png`],
+        fileId: `products/${SELLER}/digital-file.pdf`,
+        fileType: "pdf",
+        approvalStatus: "approved",
+        active: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...overrides,
+      });
+      return _id.toString();
+    }
+
+    const editId = await insertOwnedProduct();
+
+    assert(
+      (await expectError(() => call(updateProduct, mockReq({ user: { id: OTHER_SELLER, role: "seller" }, params: { id: editId }, body: { title: "Hijacked title" } })), 403)) !== null,
+      "Another seller cannot edit the product (403)"
+    );
+    assert(
+      (await expectError(() => call(updateProduct, mockReq({ user: { id: SELLER, role: "seller" }, params: { id: editId }, body: { thumbnailKey: otherKey } })), 400, "ERR_INVALID_IMAGE_KEY")) !== null,
+      "Cross-seller image key injection rejected"
+    );
+
+    metadataBehavior = "missing";
+    assert(
+      (await expectError(() => call(updateProduct, mockReq({ user: { id: SELLER }, params: { id: editId }, body: { thumbnailKey: `products/${SELLER}/images/new-thumb.png` } })), 502, "ERR_STORAGE_READ_FAILED")) !== null,
+      "Missing S3 object rejected"
+    );
+    metadataBehavior = "valid";
+    assert((await Product.findById(editId).lean()).thumbnailKey === `products/${SELLER}/images/old-thumb.png`, "Failed validation preserves the old image");
+
+    metadataBehavior = "wrong-mime";
+    assert(
+      (await expectError(() => call(updateProduct, mockReq({ user: { id: SELLER }, params: { id: editId }, body: { thumbnailKey: `products/${SELLER}/images/new-thumb.png` } })), 400, "ERR_INVALID_IMAGE_TYPE")) !== null,
+      "Wrong stored MIME type rejected"
+    );
+    metadataBehavior = "oversized";
+    assert(
+      (await expectError(() => call(updateProduct, mockReq({ user: { id: SELLER }, params: { id: editId }, body: { thumbnailKey: `products/${SELLER}/images/new-thumb.png` } })), 400, "ERR_IMAGE_TOO_LARGE")) !== null,
+      "Oversized stored image rejected"
+    );
+    metadataBehavior = "valid";
+
+    assert(
+      (await expectError(
+        () => call(updateProduct, mockReq({ user: { id: SELLER }, params: { id: editId }, body: { previewImageKeys: Array.from({ length: 6 }, (_, i) => `products/${SELLER}/images/p-${i}.png`) } })),
+        400,
+        "ERR_VALIDATION"
+      )) !== null,
+      "More than 5 preview images rejected"
+    );
+
+    // Thumbnail replacement + preview removal with cleanup.
+    deletedKeys.length = 0;
+    const newThumbKey = `products/${SELLER}/images/new-thumb.png`;
+    let editRes = await call(updateProduct, mockReq({
+      user: { id: SELLER },
+      params: { id: editId },
+      body: { thumbnailKey: newThumbKey, previewImageKeys: [`products/${SELLER}/images/p-old-1.png`] },
+    }));
+    const editedDoc = await Product.findById(editId).lean();
+    assert(editedDoc.thumbnailKey === newThumbKey && editedDoc.previewImageKeys.length === 1, "Thumbnail replaced and preview images updated");
+    assert(
+      deletedKeys.includes(`products/${SELLER}/images/old-thumb.png`) &&
+        deletedKeys.includes(`products/${SELLER}/images/p-old-2.png`) &&
+        !deletedKeys.includes(`products/${SELLER}/images/p-old-1.png`),
+      "Removed images are cleaned up after the DB update; retained ones are kept"
+    );
+    assert(editedDoc.fileId === `products/${SELLER}/digital-file.pdf`, "Digital product file is untouched by image editing");
+    assert(editRes.statusCode === 200, "Image edit returns success");
+
+    // Still-referenced image is never deleted.
+    const sharedKey = `products/${SELLER}/images/shared.png`;
+    await Product.collection.updateOne({ _id: new mongoose.Types.ObjectId(editId) }, { $set: { thumbnailKey: sharedKey } });
+    await insertOwnedProduct({ previewImageKeys: [sharedKey] });
+    deletedKeys.length = 0;
+    await call(updateProduct, mockReq({ user: { id: SELLER }, params: { id: editId }, body: { thumbnailKey: `products/${SELLER}/images/replaced-shared.png` } }));
+    assert(!deletedKeys.includes(sharedKey), "Image still referenced by another product is not deleted");
+
+    // Legacy product edit keeps working without images.
+    const legacyEditId = await insertOwnedProduct({ thumbnailKey: null, previewImageKeys: [] });
+    deletedKeys.length = 0;
+    editRes = await call(updateProduct, mockReq({ user: { id: SELLER }, params: { id: legacyEditId }, body: { title: "Legacy renamed" } }));
+    assert(editRes.body.data.product.title === "Legacy renamed" && deletedKeys.length === 0, "Legacy product edits work without forcing images");
+
+    // Failed database update performs no cleanup.
+    deletedKeys.length = 0;
+    const dbFailError = await expectError(
+      () => call(updateProduct, mockReq({ user: { id: SELLER }, params: { id: editId }, body: { title: "x".repeat(300), thumbnailKey: `products/${SELLER}/images/another.png` } })),
+      500
+    );
+    assert(dbFailError !== null && deletedKeys.length === 0, "Failed database update performs no S3 cleanup");
+
+    // Failed S3 cleanup does not fail the update (orphan retained).
+    deleteBehavior = "fail";
+    editRes = await call(updateProduct, mockReq({ user: { id: SELLER }, params: { id: editId }, body: { thumbnailKey: `products/${SELLER}/images/final-thumb.png` } }));
+    assert(editRes.statusCode === 200 && (await Product.findById(editId).lean()).thumbnailKey === `products/${SELLER}/images/final-thumb.png`, "Update succeeds even when S3 cleanup fails (orphan retained)");
+    deleteBehavior = "ok";
+
+    // Cleanup helper never deletes digital product files.
+    const cleanupResults = await cleanupRemovedImageKeys({
+      removedKeys: [`products/${SELLER}/digital-file.pdf`],
+      storage: { deletePrivateObject: async () => { throw new Error("must not be called"); } },
+      isReferenced: async () => false,
+    });
+    assert(cleanupResults[0].deleted === false && cleanupResults[0].reason === "not-an-image-key", "Image cleanup can never delete digital product files");
 
     await Product.deleteMany({});
   } finally {

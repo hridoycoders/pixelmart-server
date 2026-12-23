@@ -18,7 +18,7 @@ import { SellerApplication } from "./src/models/sellerApplication.model.js";
 import { requireRole, requireNotBlocked } from "./src/middleware/auth.mjs";
 
 const { env } = await import("./src/config/env.js");
-const { createUploadUrl, createProduct } = await import("./src/controllers/product.controller.js");
+const { createUploadUrl, createProduct, setImageStorageForTests } = await import("./src/controllers/product.controller.js");
 const { updateUserRole } = await import("./src/controllers/adminManagement.controller.js");
 const { moderateAdminReview } = await import("./src/controllers/review.controller.js");
 
@@ -133,6 +133,12 @@ if (dbAvailable) {
 
     const category = await Category.create({ name: "Templates", slug: "templates-t16", description: "Templates" });
 
+    // Test-only storage stub for metadata verification (no AWS request).
+    setImageStorageForTests({
+      getPrivateObjectMetadata: async () => ({ contentLength: 1024, contentType: "image/png", etag: null }),
+      deletePrivateObject: async () => ({ deleted: true }),
+    });
+
     // ============================================================
     section = "B";
     console.log("\n=== B. Seller upload and product creation ===");
@@ -161,10 +167,13 @@ if (dbAvailable) {
       price: 12500,
       category: category._id.toString(),
       tags: ["tag1"],
+      thumbnailKey: `products/${seller}/images/thumb.png`,
       fileId: upload.objectKey,
       fileType: "zip",
       fileSize: 1024 * 1024,
     };
+
+    assert((await expectError(() => call(createProduct, mockReq({ user: { id: seller, role: "seller" }, body: { ...validProduct, thumbnailKey: undefined } })), 400, "ERR_THUMBNAIL_REQUIRED")) !== null, "New products require a thumbnail image");
 
     res = await call(createProduct, mockReq({ user: { id: seller, role: "seller" }, body: validProduct }));
     assert(res.statusCode === 201 && res.body.data.product.approvalStatus === "pending", "Seller creates a product that starts pending");
