@@ -8,6 +8,7 @@ import {
   getBuyerOrder,
   cancelBuyerOrder,
 } from "../controllers/buyerOrder.controller.js";
+import { downloadOrderItem } from "../controllers/download.controller.js";
 import { requireAuth } from "../middleware/auth.mjs";
 import { requireRole } from "../middleware/auth.mjs";
 import { requireNotBlocked } from "../middleware/auth.mjs";
@@ -18,6 +19,9 @@ export const buyerOrderRouter = Router();
 buyerOrderRouter.use(requireAuth());
 buyerOrderRouter.use(requireRole("buyer"));
 buyerOrderRouter.use(requireNotBlocked());
+
+/** GET /api/buyer/orders/:orderId/items/:productId/download - Authorized download link */
+buyerOrderRouter.get("/:orderId/items/:productId/download", downloadOrderItem);
 
 /** POST /api/buyer/orders - Create order from cart (critical financial operation) */
 buyerOrderRouter.post("/", createBuyerOrder);

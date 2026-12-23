@@ -158,11 +158,42 @@ function getSslcommerzConfig() {
 
 const sslcommerzConfig = getSslcommerzConfig();
 
+// ---- Private object storage (AWS S3) for digital product delivery ----
+// Optional: unrelated API startup must not depend on storage credentials.
+function parseBooleanFlag(value, name, fallback = false) {
+  if (value === undefined || value === "") {
+    return fallback;
+  }
+  const lower = value.trim().toLowerCase();
+  if (lower === "true") return true;
+  if (lower === "false") return false;
+  throw new Error(`Invalid ${name}: "${value}". Expected "true" or "false".`);
+}
+
+const storageRegion = process.env.AWS_REGION?.trim() || "";
+const storageAccessKeyId = process.env.AWS_ACCESS_KEY_ID?.trim() || "";
+const storageSecretAccessKey = process.env.AWS_SECRET_ACCESS_KEY?.trim() || "";
+const storageBucket = process.env.AWS_S3_BUCKET?.trim() || "";
+
+// Never expose credentials: only non-secret values are returned by toString.
+const storageConfig = Object.freeze({
+  region: storageRegion,
+  accessKeyId: storageAccessKeyId,
+  secretAccessKey: storageSecretAccessKey,
+  bucket: storageBucket,
+  forcePathStyle: parseBooleanFlag(process.env.AWS_S3_FORCE_PATH_STYLE, "AWS_S3_FORCE_PATH_STYLE", false),
+  // Ready only when every required value is present.
+  isReady: Boolean(storageRegion && storageAccessKeyId && storageSecretAccessKey && storageBucket),
+  toString() {
+    return `[storage region=${storageRegion || "unset"} bucket=${storageBucket ? "[configured]" : "unset"} ready=${Boolean(storageRegion && storageAccessKeyId && storageSecretAccessKey && storageBucket)}]`;
+  },
+});
+
 // Sandbox gateway endpoints per official SSLCOMMERZ documentation
 // Sandbox: https://sandbox.sslcommerz.com
-// Production: https://www.sslcommerz.com
+// Production: https://securepay.sslcommerz.com
 const SSLCOMMERZ_SANDBOX_BASE = "https://sandbox.sslcommerz.com";
-const SSLCOMMERZ_PRODUCTION_BASE = "https://www.sslcommerz.com";
+const SSLCOMMERZ_PRODUCTION_BASE = "https://securepay.sslcommerz.com";
 
 export const env = Object.freeze({
   nodeEnv,
@@ -175,6 +206,8 @@ export const env = Object.freeze({
   serverPublicUrl,
   // SSLCOMMERZ payment configuration (optional; does not affect server startup)
   sslcommerz: sslcommerzConfig,
+  // Private S3 storage for digital product delivery (optional; never public).
+  storage: storageConfig,
   // Optional frontend result pages. Empty when not configured: callbacks then
   // return safe JSON instead of redirecting. Never hardcode a frontend URL.
   paymentResultUrls: Object.freeze({
