@@ -64,6 +64,26 @@ function parseNodeEnv(value) {
   if (!["development", "test", "production"].includes(nodeEnv)) {
     throw new Error(`Invalid NODE_ENV value: "${value}". Expected development, test, or production.`);
   }
+  // In production mode, localhost origins are rejected to prevent accidental
+  // deployment with development defaults. Origins must be explicit https URLs.
+  if (nodeEnv === "production") {
+    const defaultLocalhostPatterns = [
+      "http://localhost",
+      "http://127.0.0.1",
+      "http:://localhost",
+    ];
+    const isLocalhost = defaultLocalhostPatterns.some((pattern) =>
+      process.env.CLIENT_ORIGIN?.includes(pattern) ||
+        process.env.SERVER_PUBLIC_URL?.includes(pattern)
+    );
+    if (isLocalhost) {
+      throw new Error(
+        "Production mode requires explicit CLIENT_ORIGIN and SERVER_PUBLIC_URL " +
+          "that are not localhost URLs. Set these in your .env before running " +
+          "in production mode.",
+      );
+    }
+  }
   return nodeEnv;
 }
 
@@ -136,6 +156,7 @@ function parseOptionalHttpUrl(value, name) {
  * Validate SSLCOMMERZ configuration.
  * Returns an object with the parsed config.
  * Configuration is optional — server starts even when credentials are absent.
+ * In production mode, callback URLs must use https:// (not localhost).
  */
 function getSslcommerzConfig() {
   const isValidConfig = (
@@ -143,14 +164,36 @@ function getSslcommerzConfig() {
     parseSslcommerzStorePassword(process.env.SSLCOMMERZ_STORE_PASSWORD) !== ""
   );
 
+  const returnUrl = parseSslcommerzUrl(process.env.SSLCOMMERZ_RETURN_URL, "http://localhost:5000/api/payment/success");
+  const failUrl = parseSslcommerzUrl(process.env.SSLCOMMERZ_FAIL_URL, "http://localhost:5000/api/payment/failure");
+  const cancelUrl = parseSslcommerzUrl(process.env.SSLCOMMERZ_CANCEL_URL, "http://localhost:5000/api/payment/cancel");
+  const ipnUrl = parseSslcommerzUrl(process.env.SSLCOMMERZ_IPN_URL, "http://localhost:5000/api/payment/ipn");
+
+  // In production mode, reject localhost callback URLs
+  if (process.env.NODE_ENV === "production") {
+    const localhostPatterns = ["http://localhost", "http://127.0.0.1"];
+    const productionUrlPatterns = ["https://"];
+    const hasLocalhost = localhostPatterns.some((pattern) =>
+      [returnUrl, failUrl, cancelUrl, ipnUrl].some((url) => url.includes(pattern)),
+    );
+    const hasHttps = [returnUrl, failUrl, cancelUrl, ipnUrl].every((url) => productionUrlPatterns.some((p) => url.includes(p)));
+    if (hasLocalhost && !hasHttps) {
+      throw new Error(
+        "Production mode requires HTTPS callback URLs for SSLCOMMERZ. " +
+          "All RETURN_URL, FAIL_URL, CANCEL_URL, and IPN_URL must use https:// " +
+          "and point to your production domain.",
+      );
+    }
+  }
+
   return Object.freeze({
     storeId: parseSslcommerzStoreId(process.env.SSLCOMMERZ_STORE_ID),
     storePassword: parseSslcommerzStorePassword(process.env.SSLCOMMERZ_STORE_PASSWORD),
     isSandbox: parseSslcommerzBoolean(process.env.SSLCOMMERZ_IS_SANDBOX, true),
-    returnUrl: parseSslcommerzUrl(process.env.SSLCOMMERZ_RETURN_URL, "http://localhost:5000/api/payment/success"),
-    failUrl: parseSslcommerzUrl(process.env.SSLCOMMERZ_FAIL_URL, "http://localhost:5000/api/payment/failure"),
-    cancelUrl: parseSslcommerzUrl(process.env.SSLCOMMERZ_CANCEL_URL, "http://localhost:5000/api/payment/cancel"),
-    ipnUrl: parseSslcommerzUrl(process.env.SSLCOMMERZ_IPN_URL, "http://localhost:5000/api/payment/ipn"),
+    returnUrl,
+    failUrl,
+    cancelUrl,
+    ipnUrl,
     // Configuration readiness: true only when both store ID and store password are provided
     isReady: isValidConfig,
   });
@@ -245,4 +288,23 @@ export const env = Object.freeze({
     failure: parseOptionalHttpUrl(process.env.CLIENT_PAYMENT_FAILURE_URL, "CLIENT_PAYMENT_FAILURE_URL"),
     cancel: parseOptionalHttpUrl(process.env.CLIENT_PAYMENT_CANCEL_URL, "CLIENT_PAYMENT_CANCEL_URL"),
   }),
+  // Production validation summary: lists any configuration that is missing
+  // or using development defaults that must be changed before deployment.
+  productionValidation: {
+    nextPublicApiUrl: process.env.NEXT_PUBLIC_API_URL?.includes("localhost")
+      ? "Must set NEXT_PUBLIC_API_URL to production HTTPS URL"
+      : "configured",
+    clientOrigin: process.env.CLIENT_ORIGIN?.includes("localhost")
+      ? "Must set CLIENT_ORIGIN to production domain"
+      : "configured",
+    serverPublicUrl: process.env.SERVER_PUBLIC_URL?.includes("localhost")
+      ? "Must set SERVER_PUBLIC_URL to production domain"
+      : "configured",
+    sslcommerzStoreId: parseSslcommerzStoreId(process.env.SSLCOMMERZ_STORE_ID) === ""
+      ? "Must set SSLCOMMERZ_STORE_ID for payment functionality"
+      : "configured",
+    sslcommerzStorePassword: parseSslcommerzStorePassword(process.env.SSLCOMMERZ_STORE_PASSWORD) === ""
+      ? "Must set SSLCOMMERZ_STORE_PASSWORD for payment functionality"
+      : "configured",
+  },
 });
